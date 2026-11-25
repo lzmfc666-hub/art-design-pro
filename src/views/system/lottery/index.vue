@@ -15,7 +15,7 @@
   } from '@/types/lottery'
   import BusinessPageHeader from '@/components/business/BusinessPageHeader.vue'
   import BusinessDetailPanel from '@/components/business/BusinessDetailPanel.vue'
-  import OrderDetail from '@/views/orders/modules/order-detail.vue'
+  import OrderDetail from '@/views/orders/modules/async-order-detail'
 
   defineOptions({ name: 'LotteryManagement' })
   const { user, can, upload, clearSession } = useStudio()

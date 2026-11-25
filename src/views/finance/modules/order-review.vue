@@ -85,7 +85,7 @@
   import { effectiveOrderReward } from '@/utils/business/refund-options'
   import type { Order } from '@/types/studio'
   import { useFinanceActions } from './useFinanceActions'
-  import OrderDetail from '@/views/orders/modules/order-detail.vue'
+  import OrderDetail from '@/views/orders/modules/async-order-detail'
 
   const { data, loading, can } = useStudio()
   const emit = defineEmits<{ busy: [value: boolean] }>()

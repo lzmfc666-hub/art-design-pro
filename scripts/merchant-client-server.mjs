@@ -1,3 +1,4 @@
+import { assetCacheControl } from '../server/static-assets.mjs'
 import { createServer, request as requestHttp } from 'node:http'
 import { request as requestHttps } from 'node:https'
 import { createReadStream, existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
@@ -122,7 +123,7 @@ export function createMerchantClientServer({
       const type = MIME[extname(file).toLowerCase()]
       if (!type) return json(res, 404, '文件不存在')
       res.writeHead(200, { 'Content-Type': type, 'Content-Length': statSync(file).size,
-        'Cache-Control': 'public, max-age=3600' })
+        'Cache-Control': assetCacheControl(url.pathname) })
       if (req.method === 'HEAD') res.end()
       else createReadStream(file).on('error', () => res.destroy()).pipe(res)
     } catch { json(res, 503, '商家端静态文件暂时不可读取') }

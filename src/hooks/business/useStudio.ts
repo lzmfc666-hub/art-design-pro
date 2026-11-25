@@ -8,6 +8,7 @@ export function useStudio() {
     ...storeToRefs(store),
     can: store.can,
     refresh: store.refresh,
+    consumeConsoleEntry: store.consumeConsoleEntry,
     mutate: store.mutate,
     upload: store.upload,
     login: store.login,

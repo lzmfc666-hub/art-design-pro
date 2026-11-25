@@ -315,7 +315,7 @@
   import BusinessDetailSection from '@/components/business/BusinessDetailSection.vue'
   import type { Refund, OrderDetailResponse } from '@/types/studio'
   import { useFinanceActions } from './useFinanceActions'
-  import OrderDetail from '@/views/orders/modules/order-detail.vue'
+  import OrderDetail from '@/views/orders/modules/async-order-detail'
   import { businessConfirmMessage } from '@/utils/business/confirm-message'
   import BusinessRefundOptions from '@/components/business/BusinessRefundOptions.vue'
   import {

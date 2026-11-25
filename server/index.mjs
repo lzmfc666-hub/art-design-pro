@@ -1,3 +1,4 @@
+import { assetCacheControl } from './static-assets.mjs'
 import { createServer } from 'node:http'
 import { existsSync, statSync, createReadStream, readFileSync } from 'node:fs'
 import { resolve, dirname, extname, sep } from 'node:path'
@@ -284,7 +285,7 @@ export function createStudioServer(options = {}) {
             'Cache-Control':
               extname(target) === '.html' || pathname === '/player-sw.js'
                 ? 'no-cache'
-                : 'public, max-age=3600'
+                : assetCacheControl(pathname)
           })
           if (req.method === 'HEAD') res.end()
           else createReadStream(target).pipe(res)
@@ -416,7 +417,7 @@ export function createStudioServer(options = {}) {
           }
         }
         if (req.method === 'POST' && path === '/logout') {
-          const departingUser = service.session(token)
+          const departingUser = service.session(token, { identityOnly: true })
           if (playerClient && departingUser && departingUser.role !== 'player')
             throw new ApiError('打手端仅允许打手账号访问', 403)
           if (departingUser?.role === 'player') notifications.revoke(departingUser.id)
@@ -428,7 +429,8 @@ export function createStudioServer(options = {}) {
           return json(res, 200, { ok: true })
         }
         const user = service.session(token, {
-          readOnly: req.method === 'GET' && path === '/diagnostics'
+          readOnly: req.method === 'GET' && path === '/diagnostics',
+          identityOnly: true
         })
         if (!user) throw new ApiError('请先登录', 401)
         if (playerClient && user.role !== 'player')
@@ -539,7 +541,7 @@ export function createStudioServer(options = {}) {
             const variant = url.searchParams.get('variant')
             if (variant) {
               attachment = await imageVariants.get(attachment, variant)
-              const current = service.session(token)
+              const current = service.session(token, { identityOnly: true })
               if (!current || current.id !== user.id) throw new ApiError('请先登录', 401)
               service.playerContentAsset(user.id, contentAssetMatch[2],
                 contentAssetMatch[1] === 'player/content-assets' ? 'player' : 'admin')
@@ -800,7 +802,7 @@ export function createStudioServer(options = {}) {
               attachment = await imageVariants.get(attachment, variant)
               // Native processing yields: logout, ownership/role changes or deletion
               // during that time must revoke this response as well.
-              const current = service.session(token)
+              const current = service.session(token, { identityOnly: true })
               if (!current || current.id !== user.id) throw new ApiError('请先登录', 401)
               service.download(user.id, uploadMatch[1])
             }

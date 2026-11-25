@@ -83,6 +83,60 @@ test('单个只读请求复用解析，业务提交仍在事务内重新读取�
   assert.ok(reads >= 3)
 })
 
+test('普通 API 的内部会话投影省略订单计数并保留角色覆盖和会话校验', (t) => {
+  const { s } = fixture(t)
+  const permissionOverrides = { 'orders.view': false, 'finance.withdrawals': true }
+  const password = 'isolated-readonly-test-123'
+  const support = s.mutate('admin', '/users', {
+    username: 'scope-support',
+    name: '权限覆盖测试客服',
+    role: 'support',
+    status: 'active',
+    maxActiveOrders: 1,
+    password,
+    permissionOverrides
+  })
+  const login = s.login(support.username, password)
+  const actor = s.session(login.token, { identityOnly: true })
+  assert.equal(actor.id, support.id)
+  assert.equal(actor.role, 'support')
+  assert.deepEqual(actor.permissionOverrides, permissionOverrides)
+  assert.equal(Object.hasOwn(actor, 'activeOrders'), false)
+  assert.equal(Object.hasOwn(actor, 'pendingAssignments'), false)
+  assert.equal(s.session(login.token).activeOrders, 0)
+  s.logout(login.token)
+  assert.equal(s.session(login.token, { identityOnly: true }), null)
+})
+
+test('打手分页用一次押金读取返回当前页的容量、报酬和押金', (t) => {
+  const f = fixture(t)
+  const order = f.order()
+  const state = JSON.parse(f.s.db.prepare('SELECT json FROM studio_state WHERE id=1').get().json)
+  for (const id of ['player-a', 'player-b', 'player-c']) {
+    state.users.push({ id, username: id, name: id, role: 'player', status: 'active', maxActiveOrders: 3 })
+  }
+  Object.assign(state.orders.find((row) => row.id === order.id), { status: 'active', leaderId: 'player-a' })
+  state.rewardCredits.push({ id: 'fixture-credit', orderId: order.id, userId: 'player-a', amount: 2000 })
+  state.playerAdjustments.push({ userId: 'player-a', kind: 'supplement', appliedAmount: 500 })
+  state.withdrawals.push({ userId: 'player-a', status: 'approved', amount: 700 },
+    { userId: 'player-a', status: 'paid', amount: 200 })
+  f.s.db.prepare('UPDATE studio_state SET json=? WHERE id=1').run(JSON.stringify(state))
+  f.s.db.prepare('INSERT INTO fund_accounts VALUES (?, ?, ?)').run('deposit', 'player-a', 1000)
+  const prepare = f.s.db.prepare.bind(f.s.db)
+  let depositQueries = 0
+  f.s.db.prepare = (sql) => {
+    if (/FROM fund_accounts\b/i.test(sql)) depositQueries++
+    return prepare(sql)
+  }
+  const page = f.s.players('admin', { size: 2 })
+  assert.equal(page.total, 3)
+  assert.deepEqual(page.records.map((row) => [row.id, row.activeOrders, row.depositBalance, row.wallet]), [
+    ['player-a', 1, 1000, { userId: 'player-a', earned: 2500, occupied: 700, paid: 200, available: 1600 }],
+    ['player-b', 0, 0, { userId: 'player-b', earned: 0, occupied: 0, paid: 0, available: 0 }]
+  ])
+  assert.equal(depositQueries, 1)
+})
+
 test('轻量bootstrap不返回订单/报表，元数据目录不代替实际预览总数', (t) => {
   const f = fixture(t)
   f.order()

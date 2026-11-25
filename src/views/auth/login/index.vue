@@ -169,10 +169,13 @@
       // 登录请求
       const { username, password } = formData
 
-      const { maintenanceNotice, ...userInfo } = await fetchLogin({
-        userName: username,
-        password
-      })
+      const destination = isMerchant
+        ? merchantLoginRedirect(route.query.redirect)
+        : adminLoginRedirect(route.query.redirect)
+      const { maintenanceNotice, ...userInfo } = await fetchLogin(
+        { userName: username, password },
+        destination
+      )
 
       if (studio.user.value?.role === 'player' || (studio.user.value?.role === 'merchant') !== isMerchant) {
         userStore.clearSession()
@@ -193,7 +196,7 @@
       showLoginSuccessNotice()
 
       // 获取 redirect 参数，如果存在则跳转到指定页面，否则跳转到首页
-      await router.push(isMerchant ? merchantLoginRedirect(route.query.redirect) : adminLoginRedirect(route.query.redirect))
+      await router.push(destination)
     } catch (error) {
       if (error instanceof Error) ElMessage.error(error.message)
     } finally {

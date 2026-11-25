@@ -318,7 +318,12 @@ function staffOrderCounts(state) {
     const lifecycle = orderLifecycle(state, order, lifecycleContext)
     if (lifecycle.countsTowardsCapacity && order.leaderId)
       active.set(order.leaderId, (active.get(order.leaderId) || 0) + 1)
-    if (playerOrderExecutable(state, order, lifecycleContext) && order.status === 'pending' && order.assignedTo && order.dispatchState !== 'unassigned')
+    if (
+      !lifecycle.playerOperationBlockedReason &&
+      order.status === 'pending' &&
+      order.assignedTo &&
+      order.dispatchState !== 'unassigned'
+    )
       pending.set(order.assignedTo, (pending.get(order.assignedTo) || 0) + 1)
   }
   return { active, pending }
@@ -1934,11 +1939,9 @@ export function createStudioService({
       .reduce((total, w) => total + w.amount, 0)
     return { userId, earned, occupied, paid, available: Math.max(0, earned - occupied - paid) }
   }
-  function walletBatch(state) {
+  function walletBatch(state, players = state.users.filter((row) => row.role === 'player')) {
     const map = new Map(
-      state.users
-        .filter((row) => row.role === 'player')
-        .map((row) => [row.id, { userId: row.id, earned: 0, occupied: 0, paid: 0, available: 0 }])
+      players.map((row) => [row.id, { userId: row.id, earned: 0, occupied: 0, paid: 0, available: 0 }])
     )
     for (const row of state.rewardCredits)
       if (map.has(row.userId)) map.get(row.userId).earned += row.amount
@@ -2758,7 +2761,7 @@ export function createStudioService({
       fundAccounts: funds.accounts(), fundTransactions: funds.diagnosticRows(), now: now() })
   }
 
-  const playerListRecord = (state, user, row) => ({
+  const playerListRecord = (state, row, includeFinancial, summaries = {}) => ({
     id: row.id,
     username: row.username,
     name: row.name,
@@ -2766,10 +2769,17 @@ export function createStudioService({
     status: row.status,
     levelId: row.levelId,
     maxActiveOrders: row.maxActiveOrders,
-    activeOrders: activeCount(state, row.id),
+    activeOrders: summaries.active
+      ? summaries.active.get(row.id) || 0
+      : activeCount(state, row.id),
     playerAccess: playerAccess(row),
-    ...(can(user, 'finance.withdrawals')
-      ? { wallet: wallet(state, row.id), depositBalance: funds.balance('deposit', row.id) }
+    ...(includeFinancial
+      ? {
+          wallet: summaries.wallets ? summaries.wallets.get(row.id) : wallet(state, row.id),
+          depositBalance: summaries.deposits
+            ? summaries.deposits.get(row.id) || 0
+            : funds.balance('deposit', row.id)
+        }
       : {})
   })
   const participatedPlayerOrder = (row, targetId) => row.leaderId === targetId ||
@@ -5932,7 +5942,7 @@ export function createStudioService({
         fail('没有查看打手档案的权限', 403)
       const row = state.users.find((entry) => entry.id === targetId && entry.role === 'player')
       if (!row) fail('打手档案不存在', 404)
-      return playerListRecord(state, user, row)
+      return playerListRecord(state, row, can(user, 'finance.withdrawals'))
     },
     players(userId, input = {}) {
       const { state, user } = activeState(userId)
@@ -5960,8 +5970,17 @@ export function createStudioService({
               playerAccess(row)[key] === (String(input[key]) === 'true')
           )
       )
-      const records = rows.slice((current - 1) * size, current * size)
-        .map((row) => playerListRecord(state, user, row))
+      const page = rows.slice((current - 1) * size, current * size)
+      const includeFinancial = can(user, 'finance.withdrawals')
+      const summaries = {}
+      if (page.length > 1) {
+        summaries.active = staffOrderCounts(state).active
+        if (includeFinancial) {
+          summaries.wallets = walletBatch(state, page)
+          summaries.deposits = funds.balances('deposit', page.map((row) => row.id))
+        }
+      }
+      const records = page.map((row) => playerListRecord(state, row, includeFinancial, summaries))
       return { records, total: rows.length, current, size }
     },
     playerHistoryDetail(userId, targetId, orderId) {
@@ -6076,7 +6095,7 @@ export function createStudioService({
         ...(maintenanceNotice ? { maintenanceNotice } : {})
       }
     },
-    session(token, { readOnly = false } = {}) {
+    session(token, { readOnly = false, identityOnly = false } = {}) {
       if (!token || typeof token !== 'string' || token.length > 128) return null
       const row = db
         .prepare('SELECT user_id,expires_at FROM sessions WHERE token_hash=?')
@@ -6090,7 +6109,10 @@ export function createStudioService({
             (u.role !== 'player' || playerAccess(u).login)
             && (u.role !== 'merchant' || state.merchants?.some((row) => row.id === u.merchantId && row.status === 'active'))
         )
-      return user ? publicStaff(state, user) : null
+      if (!user) return null
+      return identityOnly
+        ? { id: user.id, role: user.role, permissionOverrides: user.permissionOverrides }
+        : publicStaff(state, user)
     },
     logout(token) {
       if (token) db.prepare('DELETE FROM sessions WHERE token_hash=?').run(sessionHash(token))

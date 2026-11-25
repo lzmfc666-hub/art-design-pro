@@ -41,15 +41,11 @@
  * @author Art Design Pro Team
  */
 
-import { App, Directive } from 'vue'
-import hljs from 'highlight.js'
+import type { App, Directive } from 'vue'
+
+type Highlighter = typeof import('highlight.js').default
 
 export type HighlightDirective = Directive<HTMLElement>
-
-// 高亮代码
-function highlightCode(block: HTMLElement) {
-  hljs.highlightElement(block)
-}
 
 // 插入行号
 function insertLineNumbers(block: HTMLElement) {
@@ -108,13 +104,13 @@ function markBlockAsProcessed(block: HTMLElement) {
 }
 
 // 处理单个代码块
-function processBlock(block: HTMLElement) {
+function processBlock(block: HTMLElement, highlighter: Highlighter) {
   if (isBlockProcessed(block)) {
     return
   }
 
   try {
-    highlightCode(block)
+    highlighter.highlightElement(block)
     insertLineNumbers(block)
     addCopyButton(block)
     markBlockAsProcessed(block)
@@ -124,7 +120,7 @@ function processBlock(block: HTMLElement) {
 }
 
 // 查找并处理所有代码块
-function processAllCodeBlocks(el: HTMLElement) {
+async function processAllCodeBlocks(el: HTMLElement) {
   const blocks = Array.from(el.querySelectorAll<HTMLElement>('pre code'))
   const unprocessedBlocks = blocks.filter((block) => !isBlockProcessed(block))
 
@@ -132,9 +128,21 @@ function processAllCodeBlocks(el: HTMLElement) {
     return
   }
 
+  let highlighter: Highlighter
+  try {
+    highlighter = (await import('highlight.js')).default
+  } catch (error) {
+    console.warn('加载代码高亮时出错:', error)
+    return
+  }
+  if (!el.isConnected) return
+
+  const process = (block: HTMLElement) => {
+    if (el.contains(block)) processBlock(block, highlighter)
+  }
   if (unprocessedBlocks.length <= 10) {
     // 如果代码块数量少于等于10，直接处理所有代码块
-    unprocessedBlocks.forEach((block) => processBlock(block))
+    unprocessedBlocks.forEach(process)
   } else {
     // 定义每次处理的代码块数
     const batchSize = 10
@@ -143,9 +151,7 @@ function processAllCodeBlocks(el: HTMLElement) {
     const processBatch = () => {
       const batch = unprocessedBlocks.slice(currentIndex, currentIndex + batchSize)
 
-      batch.forEach((block) => {
-        processBlock(block)
-      })
+      if (el.isConnected) batch.forEach(process)
 
       // 更新索引并继续处理下一批
       currentIndex += batchSize
@@ -164,8 +170,9 @@ function processAllCodeBlocks(el: HTMLElement) {
 function retryProcessing(el: HTMLElement, maxRetries: number = 3, delay: number = 200) {
   let retryCount = 0
 
-  const tryProcess = () => {
-    processAllCodeBlocks(el)
+  const tryProcess = async () => {
+    await processAllCodeBlocks(el)
+    if (!el.isConnected) return
 
     // 检查是否还有未处理的代码块
     const remainingBlocks = Array.from(el.querySelectorAll<HTMLElement>('pre code')).filter(
@@ -178,14 +185,14 @@ function retryProcessing(el: HTMLElement, maxRetries: number = 3, delay: number 
     }
   }
 
-  tryProcess()
+  void tryProcess()
 }
 
 // 代码高亮、插入行号、复制按钮
 const highlightDirective: HighlightDirective = {
   mounted(el: HTMLElement) {
     // 立即尝试处理一次
-    processAllCodeBlocks(el)
+    void processAllCodeBlocks(el)
 
     // 延迟处理，确保 v-html 内容已经渲染
     setTimeout(() => {
@@ -213,7 +220,7 @@ const highlightDirective: HighlightDirective = {
       if (hasNewCodeBlocks) {
         // 延迟处理新添加的代码块
         setTimeout(() => {
-          processAllCodeBlocks(el)
+          void processAllCodeBlocks(el)
         }, 50)
       }
     })
@@ -231,7 +238,7 @@ const highlightDirective: HighlightDirective = {
   updated(el: HTMLElement) {
     // 当组件更新时，重新处理代码块
     setTimeout(() => {
-      processAllCodeBlocks(el)
+      void processAllCodeBlocks(el)
     }, 50)
   },
 

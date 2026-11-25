@@ -40,6 +40,14 @@ export function createFundsStore(db) {
         .prepare('SELECT balance FROM fund_accounts WHERE account_type=? AND account_id=?')
         .get(type, accountId)?.balance || 0
     )
+  const balances = (type, accountIds) => {
+    const rows = db
+      .prepare(
+        'SELECT account_id,balance FROM fund_accounts WHERE account_type=? AND account_id IN (SELECT value FROM json_each(?))'
+      )
+      .all(type, JSON.stringify(accountIds))
+    return new Map(rows.map((row) => [row.account_id, Number(row.balance)]))
+  }
   const request = (actorId, operation, requestId, body, callback, required = false) => {
     if (requestId == null && !required) return callback()
     if (typeof requestId !== 'string' || !requestId.trim() || requestId.length > 128)
@@ -188,6 +196,7 @@ export function createFundsStore(db) {
       .all(`${month}-%`)
   return {
     balance,
+    balances,
     request,
     append,
     rows,

@@ -2,8 +2,8 @@ import { useStudio } from '@/hooks/business/useStudio'
 import { toFrameworkUser } from '@/utils/auth/studio-user'
 
 /** 使用工作室服务器会话，保留原框架的登录及路由流程。 */
-export async function fetchLogin(params: Api.Auth.LoginParams) {
-  const result = await useStudio().login(params.userName, params.password)
+export async function fetchLogin(params: Api.Auth.LoginParams, destination?: string) {
+  const result = await useStudio().login(params.userName, params.password, destination)
   return { ...(await fetchGetUserInfo()), maintenanceNotice: result.maintenanceNotice }
 }
 

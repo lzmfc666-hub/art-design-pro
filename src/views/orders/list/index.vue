@@ -196,7 +196,7 @@
   } from '@/hooks/business/useStudio'
   import { useTableColumns } from '@/hooks/core/useTableColumns'
   import type { Order, OrderPage } from '@/types/studio'
-  import OrderDetail from '../modules/order-detail.vue'
+  import OrderDetail from '../modules/async-order-detail'
   import BusinessPageHeader from '@/components/business/BusinessPageHeader.vue'
   import { onBeforeRouteLeave, onBeforeRouteUpdate, useRouter } from 'vue-router'
   import type { LocationQuery, LocationQueryRaw } from 'vue-router'

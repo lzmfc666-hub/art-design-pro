@@ -1,4 +1,9 @@
-const ADMIN_HOME = '/dashboard/console'
+export const ADMIN_HOME = '/dashboard/console'
+
+export function adminBootstrapEntry(path: string): string {
+  const route = path.split(/[?#]/, 1)[0]
+  return !route || route === '/' || route === '/auth/login' ? ADMIN_HOME : route
+}
 
 /** 旧打手会话不能改变管理后台入口，也不撤销独立打手端的登录。 */
 export function adminSessionUser<T extends { role: string }>(user: T | null | undefined): T | null {

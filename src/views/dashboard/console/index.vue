@@ -168,7 +168,7 @@
   import AboutProject from './modules/about-project.vue'
 
   defineOptions({ name: 'Console' })
-  const { data, user, can, refresh } = useStudio()
+  const { data, user, can, refresh, consumeConsoleEntry } = useStudio()
   const routerRoute = useRoute()
   const overview = useOverviewReport()
   const restoredStart = routerRoute.query.overviewStart
@@ -377,7 +377,9 @@
     { flush: 'sync' }
   )
   onMounted(() => {
-    void reload()
+    // 首次进入时，登录或页面启动已取得工作台的全量快照。
+    if (consumeConsoleEntry()) void overview.refresh()
+    else void reload()
     clockTimer = setInterval(() => {
       now.value = new Date()
     }, 30000)

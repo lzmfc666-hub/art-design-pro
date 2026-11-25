@@ -17,8 +17,9 @@ import { useAppearanceStore } from './store/modules/appearance'
 import { setPageTitle } from './utils/router'
 import { studioRequest, studioClient } from './api/studio'
 import type { Staff } from './types/studio'
-import { adminSessionUser } from './utils/auth/admin-entry'
+import { adminBootstrapEntry, adminSessionUser } from './utils/auth/admin-entry'
 import { studioAccessScopeSignature } from './utils/auth/studio-access'
+import { studioImageUrl } from './utils/studio-image'
 
 document.addEventListener('touchstart', function () {}, { passive: false })
 // 默认不显示开发工具，不从浏览器缓存推断超管身份。
@@ -39,7 +40,13 @@ async function bootstrap() {
     studio.user.value = studioClient === 'merchant'
       ? session.user?.role === 'merchant' ? session.user : null
       : adminSessionUser(session.user)
-    if (studio.user.value) await studio.refresh()
+    if (studio.user.value) {
+      const target =
+        studioClient === 'admin'
+          ? adminBootstrapEntry(window.location.hash.replace(/^#/, ''))
+          : undefined
+      await studio.refresh(undefined, target)
+    }
     if (studio.user.value) {
       userStore.setUserInfo(toFrameworkUser(studio.user.value))
       userStore.setLoginStatus(true)
@@ -127,11 +134,12 @@ async function bootstrap() {
         link.rel = 'icon'
         document.head.appendChild(link)
       }
-      link.href =
+      const favicon =
         url && /^\/api\/studio\/(?:uploads|public-assets)\/[A-Za-z0-9_-]+$/.test(url)
-          ? url
-          : defaultFavicon
-      link.type = url ? appearance.effective.logo?.mime || 'image/png' : defaultIconType
+          ? studioImageUrl(url)
+          : ''
+      link.href = favicon || defaultFavicon
+      link.type = favicon ? 'image/webp' : defaultIconType
     },
     { immediate: true }
   )

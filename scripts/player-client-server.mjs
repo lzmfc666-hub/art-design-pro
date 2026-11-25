@@ -1,3 +1,4 @@
+import { assetCacheControl } from '../server/static-assets.mjs'
 import { createServer, request as requestHttp } from 'node:http'
 import { request as requestHttps } from 'node:https'
 import { createReadStream, existsSync, statSync } from 'node:fs'
@@ -133,7 +134,7 @@ export function createPlayerClientServer({
       'Cache-Control':
         extname(file) === '.html' || pathname === '/player-sw.js'
           ? 'no-cache'
-          : 'public, max-age=3600'
+          : assetCacheControl(pathname)
     })
     if (req.method === 'HEAD') res.end()
     else
