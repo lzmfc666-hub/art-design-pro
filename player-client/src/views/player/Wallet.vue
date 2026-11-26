@@ -12,6 +12,10 @@
         ><span>可提现报酬</span><strong>¥ {{ money(wallet.available) }}</strong
         ><div class="p-wallet-stats"
           ><div
+            ><span>冻结中</span><b>¥ {{ money(wallet.frozen ?? 0) }}</b></div
+          ><div
+            ><span>最近预计解冻时间</span><b>{{ dateTime(wallet.nextUnfreezeAt) }}</b></div
+          ><div
             ><span>在途提现</span><b>¥ {{ money(wallet.occupied) }}</b></div
           ><div
             ><span>财务已登记发放</span><b>¥ {{ money(wallet.paid) }}</b></div
@@ -83,11 +87,11 @@
   </section>
 </template>
 <script setup lang="ts">
-  import { computed, ref, toRefs } from 'vue'
+  import { computed, ref, toRefs, watch } from 'vue'
   import { playerApi } from '@/api/player'
   import { useSessionStore } from '@/stores/session'
   import type { PlayerWallet } from '@/types/player'
-  import { usePlayerResource, money } from './usePlayer'
+  import { usePlayerResource, money, dateTime } from './usePlayer'
   import { captureOperation, usePlayerOperation, operationMessage } from '@/api/operations'
   import { accountDraft } from '@/composables/accountDraft'
   import { invalidatePlayerReads } from '@/api/readScheduler'
@@ -100,6 +104,17 @@
     busy = ref(false),
     error = ref(''),
     success = ref('')
+  watch(wallet, (current, _, onCleanup) => {
+    if (!current?.serverTime || !current.nextUnfreezeAt) return
+    const remaining = Date.parse(current.nextUnfreezeAt) - Date.parse(current.serverTime)
+    // The wallet request always rechecks the server clock. The existing foreground
+    // polling refreshes after long holds and when the app returns to this page.
+    if (!Number.isFinite(remaining) || remaining <= 0 || remaining > 2_147_000_000) return
+    const timer = setTimeout(() => {
+      if (document.visibilityState === 'visible') void resource.refresh(true)
+    }, Math.max(remaining, 350))
+    onCleanup(() => clearTimeout(timer))
+  })
   const { amount, paymentMethod } = toRefs(accountDraft('wallet-input', () => ({ amount: '', paymentMethod: '' })))
   const operation = usePlayerOperation('withdraw')
   // Same-account permission changes clear page caches, but cannot erase an uncertain intent.

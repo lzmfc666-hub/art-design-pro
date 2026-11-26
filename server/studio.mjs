@@ -49,6 +49,7 @@ export const ALL_PERMISSIONS = [
   'orders.view',
   'orders.create',
   'orders.edit',
+  'orders.delete',
   'finance.review',
   'finance.refunds',
   'finance.withdrawals',
@@ -58,6 +59,9 @@ export const ALL_PERMISSIONS = [
   'salary.manage',
   'profit.view',
   'users.manage',
+  'users.delete',
+  'players.delete',
+  'customers.delete',
   'templates.manage',
   'settings.manage',
   'attendance.manage',
@@ -107,7 +111,10 @@ const DEFAULT_PERMISSIONS = {
   support_lead: ['orders.view', 'orders.create', 'orders.edit'],
   support: ['orders.view', 'orders.create', 'orders.edit'],
   merchant: ['orders.view', 'orders.create', 'orders.edit'],
-  admin: ['orders.view', 'users.manage', 'templates.manage', 'settings.manage', 'logs.view'],
+  admin: [
+    'orders.view', 'orders.delete', 'users.manage', 'users.delete', 'players.delete',
+    'customers.delete', 'templates.manage', 'settings.manage', 'logs.view'
+  ],
   player: []
 }
 const COMPLETE_AUDIT_PERMISSIONS = [
@@ -182,6 +189,7 @@ const templatePlay = (body, existing = null) => {
   }
 }
 const requiredReason = (body) => text(body.reason, '原因', { required: true })
+const archiveActions = ['delete', 'archive', 'restore']
 const shanghaiParts = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Shanghai',
   year: 'numeric',
@@ -236,6 +244,19 @@ export function permissionsFor(user) {
 const can = (user, permission) => permissionsFor(user).includes(permission)
 const requirePermission = (user, permission) => {
   if (!can(user, permission)) fail('没有执行此操作的权限', 403)
+}
+const requireDeletionRole = (user) => {
+  if (!['owner', 'admin', 'super_admin'].includes(user.role))
+    fail('仅老板、管理员或超级管理员可以执行此操作', 403)
+}
+const requireDeletionPermission = (user, permission) => {
+  requireDeletionRole(user)
+  requirePermission(user, permission)
+}
+const protectedStaffRoles = {
+  super_admin: [],
+  owner: ['owner', 'super_admin'],
+  admin: ['manager', 'admin', 'owner', 'super_admin']
 }
 const requirePlayer = (user) => {
   if (user.role !== 'player') fail('此接口仅供打手账号使用', 403)
@@ -296,8 +317,8 @@ const safeProblem = (row) => ({
 const merchantRole = (state, user) => state.merchants?.some((row) =>
   row.id === user.merchantId && row.ownerUserId === user.id) ? 'owner' : 'support'
 const publicStaff = (state, user, counts) => user.deletedAt ? {
-  id: user.id, name: `${user.name}（已删除）`, role: user.role, merchantId: user.merchantId,
-  merchantRole: merchantRole(state, user), status: 'disabled', deletedAt: user.deletedAt
+  id: user.id, name: `${user.name}（已删除）`, role: user.role, status: 'disabled', deletedAt: user.deletedAt,
+  ...(user.role === 'merchant' ? { merchantId: user.merchantId, merchantRole: merchantRole(state, user) } : {})
 } : ({
   ...user,
   ...(user.role === 'merchant' ? { merchantRole: merchantRole(state, user), deletedAt: null } : {}),
@@ -651,6 +672,8 @@ export function createStudioService({
     state.dataVersion ||= 1
     state.merchants ||= []
     for (const merchant of state.merchants) merchant.ownerUserId ??= null
+    for (const level of state.levels)
+      level.rewardFreezeDays ??= level.name === '内部' ? 1 : level.name === '外部' ? 3 : 0
     for (const order of state.orders) normalizeOrderIdentity(order)
     // 旧账只登记当前余额快照；不能把已经更正的报酬伪装成原始入账流水。
     state.playerRewardLedger ||= state.rewardCredits.map((row) => ({
@@ -914,6 +937,52 @@ export function createStudioService({
     audit(state, user, '删除商家客服（保留历史）', 'user', row.id, before, row)
     return publicStaff(state, row)
   }
+  function internalDeletionTarget(state, user, targetId) {
+    requireDeletionRole(user)
+    const target = find(state, 'users', targetId, '账号')
+    requirePermission(user, target.role === 'player' ? 'players.delete' : 'users.delete')
+    if (target.id === user.id || target.role === 'merchant' || protectedStaffRoles[user.role].includes(target.role))
+      fail('不能删除本人、受保护账号或商家账号', 403)
+    return target
+  }
+  function hasUnsettledPlayerBusiness(state, playerId) {
+    const currentWallet = wallet(state, playerId)
+    if (funds.balance('deposit', playerId) > 0 || currentWallet.available > 0 ||
+        currentWallet.frozen > 0 || currentWallet.occupied > 0 ||
+        state.playerAdjustments.some((row) => row.userId === playerId && row.status === 'manual'))
+      return true
+    const unsettledOrders = new Set([
+      ...state.rewardReviews.filter((row) => !row.resolvedAt).map((row) => row.orderId),
+      ...state.refunds.filter((row) => row.status === 'pending' || (row.manualRewardReview && !row.manualResolution))
+        .map((row) => row.orderId)
+    ])
+    return state.orders.some((order) => {
+      if (order.deletedAt) return false
+      const current = order.leaderId === playerId || order.teammateId === playerId ||
+        (order.storage?.active && [order.storage.leaderId, order.storage.teammateId].includes(playerId))
+      return (['active', 'review'].includes(order.status) && current) ||
+        (order.status === 'pending' && order.dispatchState !== 'unassigned' && order.assignedTo === playerId) ||
+        (((order.compensationPending && !order.compensationSettled) || unsettledOrders.has(order.id)) &&
+          (current || hasPlayerParticipation(order, playerId) || state.rewardCredits.some((row) =>
+            row.orderId === order.id && row.userId === playerId)))
+    })
+  }
+  function deleteInternalAccount(state, user, targetId, body) {
+    const target = internalDeletionTarget(state, user, targetId)
+    const reason = requiredReason(body)
+    if (target.deletedAt) conflict('ACCOUNT_DELETED', '该账号已删除')
+    if (target.role === 'super_admin' && target.status === 'active' && !state.users.some((row) =>
+      row.id !== target.id && row.role === 'super_admin' && row.status === 'active' && !row.deletedAt))
+      conflict('LAST_SUPER_ADMIN', '至少保留一个启用中的超级管理员')
+    if (target.role === 'player' && hasUnsettledPlayerBusiness(state, target.id))
+      conflict('PLAYER_NOT_SETTLED', '该打手仍有未完订单、押金、报酬、冻结金额或在途资金，请先结清')
+    const before = clone(target)
+    Object.assign(target, { status: 'disabled', deletedAt: now() })
+    db.prepare('DELETE FROM sessions WHERE user_id=?').run(target.id)
+    delete state.passwords[target.id]
+    audit(state, user, `删除${target.role === 'player' ? '打手' : '员工'} · ${reason}`, 'user', target.id, before, target)
+    return publicStaff(state, target)
+  }
   function transferMerchantOwner(state, user, merchantId, body) {
     if (user.role !== 'super_admin') fail('仅超级管理员可以设置或更换商家主账号', 403)
     accountFields(body, ['userId'])
@@ -996,11 +1065,10 @@ export function createStudioService({
   }
   const postFund = (state, user, body, type) => {
     requirePermission(user, type === 'customer' ? 'finance.refunds' : 'finance.withdrawals')
-    const accountId =
-      type === 'customer'
-        ? find(state, 'customers', body.customerId, '客户').id
-        : find(state, 'users', body.userId, '打手').id
-    if (type === 'deposit' && find(state, 'users', accountId).role !== 'player')
+    const account = type === 'customer'
+      ? find(state, 'customers', body.customerId, '客户') : find(state, 'users', body.userId, '打手')
+    const accountId = account.id
+    if (type === 'deposit' && account.role !== 'player')
       fail('押金对象必须是打手账号')
     const kind = choice(
       body.kind === 'refund' && type === 'deposit' ? 'return' : body.kind,
@@ -1017,6 +1085,8 @@ export function createStudioService({
       type === 'customer' ? '/customer-transactions' : '/player-deposit-transactions',
       normalized,
       () => {
+        if (account.deletedAt) conflict('ACCOUNT_DELETED', '已删除的账户不能新增资金流水')
+        if (type === 'customer' && kind === 'recharge') requireLiveCustomer(account)
         const amount = cents(body.amount, '资金金额', { positive: true }),
           reason = requiredReason(body)
         const row = funds.append({
@@ -1075,6 +1145,9 @@ export function createStudioService({
   function createPlayerAdjustment(state, user, body, source = 'manual') {
     const target = find(state, 'users', body.userId, '打手')
     if (target.role !== 'player') fail('扣补款对象必须是打手')
+    if (target.deletedAt) conflict('ACCOUNT_DELETED', '已删除的打手不能新增扣补款')
+    const order = body.orderId ? find(state, 'orders', body.orderId, '订单') : null
+    if (order?.deletedAt) conflict('ORDER_DELETED', '该订单已删除')
     const kind = choice(body.kind, ['deduction', 'supplement'], '扣补类型')
     const amount = cents(body.amount, '扣补款金额', { positive: true })
     const appliedAmount =
@@ -1082,7 +1155,7 @@ export function createStudioService({
     const row = {
       id: id(),
       userId: target.id,
-      orderId: body.orderId ? find(state, 'orders', body.orderId, '订单').id : null,
+      orderId: order?.id || null,
       kind,
       amount,
       appliedAmount,
@@ -1264,6 +1337,7 @@ export function createStudioService({
     )
   }
   function visibleOrder(state, user, order, context = {}) {
+    if (order.deletedAt) return false
     if (user.role === 'merchant')
       return can(user, 'orders.view') && Boolean(user.merchantId) && order.merchantId === user.merchantId
     if (user.role !== 'player') return can(user, 'orders.view')
@@ -1484,7 +1558,7 @@ export function createStudioService({
             : null
         case 'user': {
           const managing = can(user, 'users.manage')
-          const result = pick(value, ['id', 'name', 'role', 'status'])
+          const result = pick(value, ['id', 'name', 'role', 'status', 'deletedAt'])
           if (managing || log.entityId === user.id) Object.assign(result, pick(value, ['username']))
           if (managing) {
             Object.assign(result, pick(value, ['levelId', 'maxActiveOrders', 'activeOrders']))
@@ -1500,7 +1574,8 @@ export function createStudioService({
           return result
         }
         case 'order': {
-          if (!visibleOrderId(log.entityId)) return null
+          if (!visibleOrderId(log.entityId) && !(can(user, 'orders.view') && can(user, 'logs.view') &&
+              state.orders.some((row) => row.id === log.entityId && row.deletedAt))) return null
           const clean = safeOrder(state, user, value, { historical: true })
           const result = pick(clean, [
             'id',
@@ -1538,6 +1613,8 @@ export function createStudioService({
             'createdAt',
             'publishedAt',
             'completedAt',
+            'archivedAt',
+            'deletedAt',
             'remark',
             'canceledAt',
             'cancelReason',
@@ -1705,7 +1782,7 @@ export function createStudioService({
         case 'customer':
           return (user.role !== 'player' || can(user, 'orders.view')) &&
             (can(user, 'orders.view') || can(user, 'orders.create') || can(user, 'users.manage'))
-            ? pick(value, ['id', 'name', 'platformId', 'contact', 'gameId', 'remark', 'createdAt'])
+            ? pick(value, ['id', 'name', 'platformId', 'contact', 'gameId', 'remark', 'createdAt', 'archivedAt', 'deletedAt'])
             : null
         case 'template':
           return can(user, 'orders.view') ||
@@ -1739,7 +1816,7 @@ export function createStudioService({
         case 'shop':
           return pick(value, ['id', 'name', 'platformId'])
         case 'level':
-          return pick(value, ['id', 'name', 'delaySeconds'])
+          return pick(value, ['id', 'name', 'delaySeconds', 'rewardFreezeDays'])
         case 'salary-plan': {
           const result = pick(value, [
             'id',
@@ -1919,32 +1996,44 @@ export function createStudioService({
     const operations = commission(netOrder(state, order), snapshot?.operationsRate ?? null)
     return { support, operations, incomplete: support == null || operations == null }
   }
-  function wallet(state, userId) {
-    const earned =
-      state.rewardCredits
-        .filter((row) => row.userId === userId)
-        .reduce((total, row) => total + row.amount, 0) +
-      state.playerAdjustments
-        .filter((row) => row.userId === userId)
-        .reduce(
-          (total, row) =>
-            total + (row.kind === 'supplement' ? row.appliedAmount : -row.appliedAmount),
-          0
-        )
-    const occupied = state.withdrawals
-      .filter((w) => w.userId === userId && ['pending', 'approved'].includes(w.status))
-      .reduce((total, w) => total + w.amount, 0)
-    const paid = state.withdrawals
-      .filter((w) => w.userId === userId && w.status === 'paid')
-      .reduce((total, w) => total + w.amount, 0)
-    return { userId, earned, occupied, paid, available: Math.max(0, earned - occupied - paid) }
+  const emptyWallet = (userId) => ({
+    userId, earned: 0, frozen: 0, occupied: 0, paid: 0, available: 0, nextUnfreezeAt: null
+  })
+  const creditIsFrozen = (state, credit, at) =>
+    credit.amount > 0 && credit.rewardFreezeDays > 0 && typeof credit.frozenUntil === 'string' &&
+    credit.frozenUntil > at && !state.statusCorrectionReversals[credit.orderId]?.active
+  function addWalletCredit(state, totals, credit, at) {
+    totals.earned += credit.amount
+    if (creditIsFrozen(state, credit, at)) {
+      totals.frozen += credit.amount
+      if (!totals.nextUnfreezeAt || credit.frozenUntil < totals.nextUnfreezeAt)
+        totals.nextUnfreezeAt = credit.frozenUntil
+    }
+  }
+  const spendableReward = (totals) =>
+    Math.max(0, totals.earned - totals.frozen - totals.occupied - totals.paid)
+  function wallet(state, userId, at = now()) {
+    const totals = emptyWallet(userId)
+    for (const credit of state.rewardCredits)
+      if (credit.userId === userId) addWalletCredit(state, totals, credit, at)
+    for (const row of state.playerAdjustments)
+      if (row.userId === userId)
+        totals.earned += row.kind === 'supplement' ? row.appliedAmount : -row.appliedAmount
+    for (const row of state.withdrawals) {
+      if (row.userId !== userId) continue
+      if (row.status === 'pending' || row.status === 'approved') totals.occupied += row.amount
+      else if (row.status === 'paid') totals.paid += row.amount
+    }
+    totals.available = spendableReward(totals)
+    return totals
   }
   function walletBatch(state, players = state.users.filter((row) => row.role === 'player')) {
-    const map = new Map(
-      players.map((row) => [row.id, { userId: row.id, earned: 0, occupied: 0, paid: 0, available: 0 }])
-    )
-    for (const row of state.rewardCredits)
-      if (map.has(row.userId)) map.get(row.userId).earned += row.amount
+    const map = new Map(players.map((row) => [row.id, emptyWallet(row.id)]))
+    const at = now()
+    for (const credit of state.rewardCredits) {
+      const totals = map.get(credit.userId)
+      if (totals) addWalletCredit(state, totals, credit, at)
+    }
     for (const row of state.playerAdjustments)
       if (map.has(row.userId))
         map.get(row.userId).earned +=
@@ -1954,8 +2043,7 @@ export function createStudioService({
         if (['pending', 'approved'].includes(row.status)) map.get(row.userId).occupied += row.amount
         else if (row.status === 'paid') map.get(row.userId).paid += row.amount
       }
-    for (const row of map.values())
-      row.available = Math.max(0, row.earned - row.occupied - row.paid)
+    for (const row of map.values()) row.available = spendableReward(row)
     return map
   }
   const emptyReports = (month) => ({
@@ -1977,15 +2065,18 @@ export function createStudioService({
     return clone(Object.values(state.playerPaymentMethods?.[userId] || {}))
   }
   function playerWalletSummary(state, user) {
-    const weekStart = naturalWeek(now())
+    const at = now()
+    const weekStart = naturalWeek(at)
     const weeklyUsed = state.withdrawals.filter(
       (row) =>
         row.userId === user.id &&
         ['pending', 'approved', 'paid'].includes(row.status) &&
         (row.weekStart || naturalWeek(row.createdAt)) === weekStart
     ).length
+    const totals = wallet(state, user.id, at)
     return clone({
-      ...wallet(state, user.id),
+      ...totals,
+      serverTime: at,
       withdrawals: [],
       ledger: [],
       weeklyLimit: 7,
@@ -2006,6 +2097,7 @@ export function createStudioService({
         amount: row.amount,
         delta: row.delta,
         createdAt: row.createdAt,
+        ...(row.frozenUntil ? { frozenUntil: row.frozenUntil } : {}),
         snapshotAt: row.snapshotAt,
         orderId: row.orderId,
         orderNo: orderNumbers.get(row.orderId),
@@ -2096,38 +2188,57 @@ export function createStudioService({
           processReason: '订单状态或负责人已变更，本次退单申请失效'
         })
   }
-  function settleReward(state, order, user) {
-    restoreStatusReward(state, order, user)
+  function rewardAllocations(order, includeZero = false) {
     const allocations = new Map()
     const effectiveReward = effectiveOrderReward(order)
-    if (order.leaderId && effectiveReward > 0) {
+    if (order.leaderId && (effectiveReward > 0 || includeZero)) {
       if (order.teammateId) {
         allocations.set(order.leaderId, Math.ceil(effectiveReward / 2))
         allocations.set(order.teammateId, Math.floor(effectiveReward / 2))
       } else allocations.set(order.leaderId, effectiveReward)
     }
+    return allocations
+  }
+  const rewardFreezeLevel = (state, recipient) =>
+    state.levels.find((level) => level.id === recipient?.levelId)
+  function settleReward(state, order, user, { freezeNewCredits = false } = {}) {
+    restoreStatusReward(state, order, user)
+    const at = now()
+    const allocations = rewardAllocations(order, freezeNewCredits)
+    const effectiveReward = effectiveOrderReward(order)
     const existing = state.rewardCredits.filter((row) => row.orderId === order.id)
     const priorAmounts = new Map(existing.map((row) => [row.id, row.amount]))
     let manual = false
     for (const row of existing) {
       const next = allocations.get(row.userId) ?? 0
-      if (next < row.amount && wallet(state, row.userId).paid > 0) {
-        manual = true
-        continue
+      if (next < row.amount) {
+        const totals = wallet(state, row.userId, at)
+        if (totals.paid > 0) {
+          manual = true
+          continue
+        }
+        const changeToAvailable = creditIsFrozen(state, row, at) ? 0 : next - row.amount
+        if (totals.earned - totals.frozen + changeToAvailable < totals.occupied)
+          fail('报酬调整后不足覆盖在途提现，请先驳回相关提现申请', 409)
       }
-      if (
-        next < row.amount &&
-        wallet(state, row.userId).earned - row.amount + next < wallet(state, row.userId).occupied
-      )
-        fail('报酬调整后不足覆盖在途提现，请先驳回相关提现申请', 409)
       row.amount = next
     }
     for (const [userId, amount] of allocations) {
       const row = existing.find((r) => r.userId === userId)
       if (row) {
         if (amount > row.amount) row.amount = amount
-      } else
-        state.rewardCredits.push({ id: id(), orderId: order.id, userId, amount, createdAt: now() })
+      } else {
+        const credit = { id: id(), orderId: order.id, userId, amount, createdAt: at }
+        if (freezeNewCredits) {
+          const recipient = state.users.find((row) => row.id === userId)
+          const level = rewardFreezeLevel(state, recipient)
+          const days = level?.rewardFreezeDays ?? 0
+          credit.rewardFreezeDays = days
+          credit.freezeLevelId = level?.id ?? null
+          credit.frozenUntil = new Date(Date.parse(at) + days * 86400000).toISOString()
+        }
+        state.rewardCredits.push(credit)
+      }
     }
     if (manual) {
       state.rewardReviews.push({
@@ -2157,6 +2268,7 @@ export function createStudioService({
         amount: Math.abs(delta),
         delta,
         createdAt: now(),
+        ...(row.rewardFreezeDays > 0 ? { frozenUntil: row.frozenUntil } : {}),
         reason: correction ? '订单报酬财务更正' : '订单报酬结算'
       })
     }
@@ -2209,6 +2321,16 @@ export function createStudioService({
   function reverseStatusReward(state, order, user, reason) {
     if (state.statusCorrectionReversals[order.id]?.active) return
     const adjustmentIds = []
+    // Let this transaction deduct the affected order's held reward. Other
+    // orders remain frozen, and a failed reversal restores the original hold.
+    state.statusCorrectionReversals[order.id] = {
+      active: true,
+      adjustmentIds,
+      completedAt: order.completedAt,
+      reward: order.reward,
+      leaderId: order.leaderId,
+      teammateId: order.teammateId
+    }
     for (const credit of state.rewardCredits.filter(
       (row) => row.orderId === order.id && row.amount > 0
     ))
@@ -2226,14 +2348,6 @@ export function createStudioService({
           'status-correction'
         ).id
       )
-    state.statusCorrectionReversals[order.id] = {
-      active: true,
-      adjustmentIds,
-      completedAt: order.completedAt,
-      reward: order.reward,
-      leaderId: order.leaderId,
-      teammateId: order.teammateId
-    }
   }
   function recordCommissionAdjustment(state, order, sourceId, reason) {
     const record = state.commissionPaid[order.id]
@@ -2655,7 +2769,7 @@ export function createStudioService({
         user.role === 'player' && !can(user, 'orders.view')
           ? []
           : can(user, 'orders.view') || can(user, 'orders.create') || can(user, 'users.manage')
-            ? state.customers.map((row) => publicCustomer(row, customerBalances))
+            ? state.customers.filter((row) => !row.deletedAt).map((row) => publicCustomer(row, customerBalances))
             : [],
       platforms: state.platforms.map((platform) => ({
         ...platform,
@@ -2879,15 +2993,17 @@ export function createStudioService({
         fail('商家发单不能自行指定价格、付款或内部字段', 403)
       body = { ...body, customerId: merchant.customerId, platformId: merchant.platformId,
         amount: template.amount, reward: template.reward, payOnArrival: true,
-        playerRemark: body.playerRemark ?? '报响箭电竞' }
+        playerRemark: body.playerRemark ?? '' }
     } else if (template.merchantId || ['merchantId','settlementMode','merchantCustomerAmount'].some((key) => Object.hasOwn(body, key)))
       fail('商家信用订单只能由对应商家入口发布', 403)
-    const customerId = find(
+    const customer = find(
       state,
       'customers',
       text(body.customerId, '客户', { required: true }),
       '客户'
-    ).id
+    )
+    requireLiveCustomer(customer)
+    const customerId = customer.id
     const platform = find(
       state,
       'platforms',
@@ -2913,7 +3029,7 @@ export function createStudioService({
     if (
       externalOrderNo &&
       state.orders.some(
-        (o) => o.platformId === platform.id && o.externalOrderNo === externalOrderNo
+        (o) => !o.deletedAt && o.platformId === platform.id && o.externalOrderNo === externalOrderNo
       )
     )
       fail('该平台订单号已存在', 409)
@@ -2998,11 +3114,120 @@ export function createStudioService({
     if (order.storage?.active)
       Object.assign(order.storage, { active: false, endedAt: now(), endReason: '订单取消' })
   }
+  function requireLiveCustomer(customer) {
+    if (customer.deletedAt) conflict('CUSTOMER_DELETED', '该客户已删除')
+    if (customer.archivedAt) conflict('CUSTOMER_ARCHIVED', '该客户已归档，请先恢复后再使用')
+  }
+  function orderAwaitingSettlement(state, order) {
+    if (order.deletedAt) return false
+    const refunds = refundSummary(state, order)
+    const at = now()
+    return (!['completed', 'canceled'].includes(order.status) && !refunds.fullRefund && !order.refundExecutionClosedAt) ||
+      (order.status === 'completed' && !paymentConfirmed(order) && !refunds.fullRefund) ||
+      refunds.pending > 0 || order.storage?.active || order.problem?.status === 'open' ||
+      order.returnRequests?.some((row) => row.status === 'pending') ||
+      (order.compensationPending && !order.compensationSettled) ||
+      state.refunds.some((row) => row.orderId === order.id && row.manualRewardReview && !row.manualResolution) ||
+      state.rewardReviews.some((row) => row.orderId === order.id && !row.resolvedAt) ||
+      state.playerAdjustments.some((row) => row.orderId === order.id && row.status === 'manual') ||
+      state.rewardCredits.some((row) => row.orderId === order.id && creditIsFrozen(state, row, at)) ||
+      (order.snapshot?.playType === 'lottery' && db.prepare(`SELECT 1 FROM lottery_codes AS code
+        WHERE code.order_id=? AND code.invalidated_at IS NULL AND code.expires_at>?
+        AND NOT EXISTS (SELECT 1 FROM lottery_draws WHERE code_id=code.id)`).get(order.id, at))
+  }
+  function customerArchiveAction(state, user, customerId, body) {
+    const customer = find(state, 'customers', customerId, '客户')
+    const reason = requiredReason(body)
+    const action = choice(body.action, archiveActions, '客户操作')
+    if (customer.deletedAt) conflict('CUSTOMER_DELETED', '该客户已删除')
+    if (state.merchants.some((row) => row.customerId === customer.id))
+      conflict('CUSTOMER_MERCHANT_BOUND', '商家绑定客户不能删除或归档')
+    if (action === 'restore') {
+      if (!customer.archivedAt) conflict('CUSTOMER_NOT_ARCHIVED', '该客户尚未归档')
+    } else {
+      const orders = state.orders.filter((order) => order.customerId === customer.id || order.balanceCustomerId === customer.id)
+      if (funds.balance('customer', customer.id) > 0)
+        conflict('CUSTOMER_NOT_SETTLED', '该客户仍有储值余额，请先结清')
+      if (action === 'delete') {
+        if (orders.length || db.prepare("SELECT 1 FROM fund_transactions WHERE account_type='customer' AND account_id=? LIMIT 1").get(customer.id) ||
+            db.prepare('SELECT 1 FROM customer_order_references WHERE customer_id=? LIMIT 1').get(customer.id))
+          conflict('CUSTOMER_HAS_HISTORY', '该客户已有订单、资金流水或关联编号，只能归档或先处理关联编号')
+      } else {
+        if (customer.archivedAt) conflict('CUSTOMER_ARCHIVED', '该客户已归档')
+        if (orders.some((order) => orderAwaitingSettlement(state, order)))
+          conflict('CUSTOMER_NOT_SETTLED', '该客户仍有未结束订单或待处理业务、资金，请先结清')
+      }
+    }
+    const before = clone(customer)
+    if (action === 'delete') customer.deletedAt = now()
+    else customer.archivedAt = action === 'archive' ? now() : null
+    audit(state, user, `客户：${action} · ${reason}`, 'customer', customer.id, before, customer)
+    return publicCustomer(customer)
+  }
+  function orderHasBusinessHistory(order) {
+    return Boolean(order && (
+      order.receivedAmount > 0 || order.paidAt || order.receivedAt || order.receipt || order.balanceTransactionId ||
+      order.assignedTo || order.leaderId || order.teammateId || order.assignmentId || order.submissionId || order.completedAt ||
+      order.assignments?.length || order.submissions?.length || order.returnRequests?.length ||
+      order.rejections?.length || order.problem || order.storage ||
+      (order.canceledFrom && order.canceledFrom !== 'pending') || ['active', 'review', 'completed'].includes(order.status)
+    ))
+  }
+  function orderMayBeDeleted(state, order) {
+    if (!['pending', 'canceled'].includes(order.status) || orderHasBusinessHistory(order) ||
+        [state.refunds, state.rewardCredits, state.playerAdjustments, state.rewardReviews].some((rows) => rows.some((row) => row.orderId === order.id)) ||
+        db.prepare('SELECT 1 FROM lottery_codes WHERE order_id=?').get(order.id) ||
+        db.prepare('SELECT 1 FROM fund_transactions WHERE order_id=? LIMIT 1').get(order.id)) return false
+    // Older orders may have lost visible assignment or payment fields after a correction.
+    const knownDispatchRounds = new Set()
+    for (const table of ['audit_logs', 'audit_logs_archive']) {
+      const history = db.prepare(`SELECT payload FROM ${table} WHERE entity='order' AND entity_id=?`).iterate(order.id)
+      for (const { payload } of history) {
+        const { before, after } = JSON.parse(payload)
+        if (orderHasBusinessHistory(before) || orderHasBusinessHistory(after)) return false
+        for (const row of [before, after])
+          if (Number.isSafeInteger(row?.dispatchRound) && row.dispatchRound > 0 && row.dispatchRound < order.dispatchRound)
+            knownDispatchRounds.add(row.dispatchRound)
+      }
+    }
+    return knownDispatchRounds.size === order.dispatchRound - 1
+  }
+  function orderArchiveAction(state, user, order, before, body) {
+    const reason = requiredReason(body)
+    const action = body.action
+    if (order.deletedAt) conflict('ORDER_DELETED', '该订单已删除')
+    if (action === 'delete') {
+      if (!orderMayBeDeleted(state, order))
+        conflict('ORDER_HAS_HISTORY', '只能删除未收款、未指派、未履约且无资金或转盘记录的误建订单')
+      Object.assign(order, {
+        deletedAt: now(), status: 'canceled', dispatchState: 'unassigned', cancellationPolicyVersion: 1,
+        dispatchRound: order.dispatchRound + 1
+      })
+    } else if (action === 'archive') {
+      if (order.archivedAt) conflict('ORDER_ARCHIVED', '该订单已归档')
+      if (orderAwaitingSettlement(state, order))
+        conflict('ORDER_NOT_SETTLED', '该订单尚未结束或仍有待处理业务、资金，请先结清')
+      order.archivedAt = now()
+    } else {
+      if (!order.archivedAt) conflict('ORDER_NOT_ARCHIVED', '该订单尚未归档')
+      order.archivedAt = null
+    }
+    advanceOrderIdentity(order, before, action)
+    audit(state, user, `订单：${action} · ${reason}`, 'order', order.id, before, order)
+    return safeOrder(state, user, order)
+  }
   function orderAction(state, user, orderId, body) {
     const order = find(state, 'orders', orderId, '订单'),
       before = clone(order)
     // Setting the canceled state is a cancellation, including the older correction entry.
     const action = body.action === 'correct-status' && body.status === 'canceled' ? 'cancel' : body.action
+    if (archiveActions.includes(action)) return orderArchiveAction(state, user, order, before, body)
+    if (order.deletedAt) conflict('ORDER_DELETED', '该订单已删除')
+    if (order.archivedAt && (['resume', 'problem-open', 'dispatch'].includes(action) ||
+        (action === 'correct-status' && ['pending', 'active', 'review'].includes(body.status))))
+      conflict('ORDER_ARCHIVED', '请先恢复订单后再继续履约')
+    if (action === 'edit' && body.customerId && body.customerId !== order.customerId)
+      requireLiveCustomer(find(state, 'customers', body.customerId, '客户'))
     if (['cancel', 'cancel-refund'].includes(action)) {
       requirePermission(user, 'orders.edit')
       if (order.status === 'completed' || order.completedAt || order.canceledFrom === 'completed') requirePermission(user, 'finance.review')
@@ -3138,9 +3363,11 @@ export function createStudioService({
       const leaderId = body.leaderId || order.leaderId || order.assignments.at(-1)?.leaderId
       if (['active', 'review', 'completed'].includes(next) && !leaderId)
         fail('请先选择实际负责打手，不能无负责人更正为执行或完成状态')
-      if (leaderId && ['active', 'review', 'completed'].includes(next))
-        if (find(state, 'users', leaderId, '打手').role !== 'player')
-          fail('实际负责人必须是打手账号')
+      if (leaderId && ['active', 'review', 'completed'].includes(next)) {
+        const leader = find(state, 'users', leaderId, '打手')
+        if (leader.role !== 'player') fail('实际负责人必须是打手账号')
+        if (leader.deletedAt) conflict('ACCOUNT_DELETED', '已删除的打手不能重新参与履约')
+      }
       const hasSettledReward = state.rewardCredits.some(
         (row) => row.orderId === order.id && row.amount > 0
       )
@@ -3178,8 +3405,11 @@ export function createStudioService({
         }
         order.leaderId = leaderId
         if (resolvedTeammate === leaderId) fail('队友不能与负责人相同')
-        if (resolvedTeammate && find(state, 'users', resolvedTeammate, '队友').role !== 'player')
-          fail('队友必须是打手账号')
+        if (resolvedTeammate) {
+          const teammate = find(state, 'users', resolvedTeammate, '队友')
+          if (teammate.role !== 'player') fail('队友必须是打手账号')
+          if (teammate.deletedAt) conflict('ACCOUNT_DELETED', '已删除的打手不能重新参与履约')
+        }
         order.teammateId = resolvedTeammate || null
       }
       if (next === 'review') {
@@ -3229,7 +3459,7 @@ export function createStudioService({
       if (next === 'completed') {
         order.completedAt ||= state.statusCorrectionReversals[order.id]?.completedAt || now()
         snapshotCommission(state, order)
-        settleReward(state, order, user)
+        settleReward(state, order, user, { freezeNewCredits: true })
         let submission = order.submissions.at(-1)
         if (
           !submission ||
@@ -3280,7 +3510,7 @@ export function createStudioService({
         order.completedAt ||= state.statusCorrectionReversals[order.id]?.completedAt || now()
         submission.review = 'passed'
         snapshotCommission(state, order)
-        settleReward(state, order, user)
+        settleReward(state, order, user, { freezeNewCredits: true })
       } else {
         order.status = 'active'
         submission.review = 'returned'
@@ -3511,6 +3741,7 @@ export function createStudioService({
     if (!can(user, 'finance.refunds')) requirePermission(user, 'orders.edit')
     const order = find(state, 'orders', body.orderId, '订单'),
       platform = find(state, 'platforms', order.platformId)
+    if (order.deletedAt) conflict('ORDER_DELETED', '该订单已删除')
     if (!skipPreconditions) checkOrderPreconditions(order, body, 'refund')
     const orderBefore = clone(order), beforeBlock = orderLifecycle(state, order).executionBlockedReason?.code
     if (platform.id === 'hall' || platform.name === '游戏大厅') fail('游戏大厅订单不提供退款流程')
@@ -3640,6 +3871,9 @@ export function createStudioService({
   function orderPage(state, user, input) {
     const context = orderReadContext(state, user)
     const { current, size } = accountPage(input)
+    const internal = !['merchant', 'player'].includes(user.role)
+    const archived = choice(input.archive || 'current', ['current', 'archived'], '订单归档筛选') === 'archived'
+    if (!internal && archived) fail('此入口不提供归档筛选', 403)
     const keyword = text(input.keyword, '订单搜索', { max: 100 }).toLowerCase()
     const sortBy = choice(input.sortBy || 'createdAt', ['createdAt', 'participatedAt'], '排序字段')
     const sortOrder = choice(input.sortOrder || 'desc', ['asc', 'desc'], '排序方向')
@@ -3659,7 +3893,7 @@ export function createStudioService({
     const customers = new Map(state.customers.map((r) => [r.id, r]))
     const rows = state.orders
       .filter((order) => {
-         if (!visibleOrder(state, user, order, context)) return false
+        if (!visibleOrder(state, user, order, context) || (internal && Boolean(order.archivedAt) !== archived)) return false
         if (input.scope === 'mine' && !hasPlayerParticipation(order, user.id))
           return false
          if (input.problem === 'open' && order.problem?.status !== 'open') return false
@@ -3722,7 +3956,7 @@ export function createStudioService({
     const dailyRows = rows.filter(order => order.status !== 'canceled')
     const counts = orderCounts(state, dailyRows)
     if (user.role !== 'player') counts.canceled = rows.filter(order => order.status === 'canceled').length
-    const selection = input.status === 'canceled' && user.role !== 'player' ? rows : dailyRows
+    const selection = archived || (input.status === 'canceled' && user.role !== 'player') ? rows : dailyRows
     const filtered = selection.filter(
       (row) =>
         !input.status ||
@@ -3765,7 +3999,7 @@ export function createStudioService({
       conflict('PAYMENT_ADJUSTMENT_REQUIRED', '未收款订单改价不能生成历史实收')
   }
   const isCriticalWrite = (path) =>
-    /^\/(?:orders(?:\/[^/]+\/action)?|refunds(?:\/[^/]+\/action)?|withdrawals\/[^/]+\/action|expenses(?:\/[^/]+\/action)?|payrolls|player-adjustments(?:\/[^/]+\/action)?|reward-reviews\/[^/]+\/action|customer-transactions|player-deposit-transactions|player\/orders\/[^/]+\/(?:claim|reject|submit|return-request|problem-feedback)|player\/withdrawals(?:\/[^/]+\/cancel)?)$/.test(
+    /^\/(?:orders(?:\/[^/]+\/action)?|users\/[^/]+\/delete-internal|customers\/[^/]+\/action|refunds(?:\/[^/]+\/action)?|withdrawals\/[^/]+\/action|expenses(?:\/[^/]+\/action)?|payrolls|player-adjustments(?:\/[^/]+\/action)?|reward-reviews\/[^/]+\/action|customer-transactions|player-deposit-transactions|player\/orders\/[^/]+\/(?:claim|reject|submit|return-request|problem-feedback)|player\/withdrawals(?:\/[^/]+\/cancel)?)$/.test(
       path
     )
   function authorizeCriticalWrite(state, user, path, body) {
@@ -3805,9 +4039,23 @@ export function createStudioService({
       return
     }
     if (user.role === 'player') fail('此后台操作不向打手开放', 403)
+    const account = path.match(/^\/users\/([^/]+)\/delete-internal$/)
+    if (account) {
+      accountFields(body, ['reason'])
+      internalDeletionTarget(state, user, account[1])
+      return
+    }
+    if (/^\/customers\/[^/]+\/action$/.test(path)) {
+      accountFields(body, ['action', 'reason'])
+      return requireDeletionPermission(user, 'customers.delete')
+    }
     if (path === '/orders') return requirePermission(user, 'orders.create')
     const order = path.match(/^\/orders\/([^/]+)\/action$/)
     if (order) {
+      if (archiveActions.includes(body.action)) {
+        accountFields(body, ['action', 'reason', 'expectedRevision', 'dispatchRound', 'assignmentId', 'submissionId', 'leaderId'])
+        return requireDeletionPermission(user, 'orders.delete')
+      }
       const target = find(state, 'orders', order[1])
       if (user.role === 'merchant') {
         if (!visibleOrder(state, user, target)) fail('没有操作该订单的权限', 403)
@@ -3818,6 +4066,7 @@ export function createStudioService({
           'dispatchMode','assignedTo','externalOrderNo','shopId']
         if (Object.keys(body).some((key) => !allowed.includes(key))) fail('商家只能修改订单服务信息', 403)
       }
+      if (target.deletedAt) conflict('ORDER_DELETED', '该订单已删除')
       if (target.settlementMode === 'merchant-credit' && body.action === 'confirm-payment')
         requirePermission(user, 'finance.review')
       if (body.action === 'correct-status' && !['finance', 'manager', 'owner', 'super_admin'].includes(user.role))
@@ -4004,6 +4253,7 @@ export function createStudioService({
               )
               return { ok: true }
             }
+            requireLiveCustomer(customer)
             const platform = find(state, 'platforms', body.platformId, '来源平台'),
               rules = platformRules(platform)
             if (!rules.requiresExternalOrderNo) fail('该来源不要求平台订单号，无需添加关联编号')
@@ -4168,10 +4418,15 @@ export function createStudioService({
               )
             )
           }
+          const internalDeletion = path.match(/^\/users\/([^/]+)\/delete-internal$/)
+          if (internalDeletion) return deleteInternalAccount(state, user, internalDeletion[1], body)
+          const customerAction = path.match(/^\/customers\/([^/]+)\/action$/)
+          if (customerAction) return customerArchiveAction(state, user, customerAction[1], body)
           const orderMatch = path.match(/^\/orders\/([^/]+)\/action$/)
           if (orderMatch) {
             const target = find(state, 'orders', orderMatch[1])
             checkOrderPreconditions(target, body, body.action)
+            if (archiveActions.includes(body.action)) return orderAction(state, user, orderMatch[1], body)
             if (
               body.action === 'correct-status' &&
               !['finance', 'manager', 'owner', 'super_admin'].includes(user.role)
@@ -4328,6 +4583,11 @@ export function createStudioService({
             const username = accountUsername(state, body.username, existing?.id)
             const role = choice(body.role, ROLES, '角色'),
               status = choice(body.status || 'active', ['active', 'disabled'], '状态')
+            const protectedRoles = protectedStaffRoles[user.role] || ['manager', 'admin', 'owner', 'super_admin']
+            if (existing?.id !== user.id && (
+              (role !== existing?.role && (protectedRoles.includes(role) || protectedRoles.includes(existing?.role))) ||
+              (protectedRoles.includes(existing?.role) && (body.password || username !== existing.username || status !== existing.status))
+            )) fail('没有调整受保护账号角色、登录名、密码或状态的权限', 403)
             const merchantId = role === 'merchant' ? find(state, 'merchants', body.merchantId, '商家').id : undefined
             if (existing?.role === 'player' && role !== 'player') {
               const currentWallet = wallet(state, existing.id)
@@ -4343,6 +4603,7 @@ export function createStudioService({
               if (
                 funds.balance('deposit', existing.id) > 0 ||
                 currentWallet.available > 0 ||
+                currentWallet.frozen > 0 ||
                 currentWallet.occupied > 0 ||
                 unfinished ||
                 state.playerAdjustments.some(
@@ -4350,7 +4611,7 @@ export function createStudioService({
                 )
               )
                 fail(
-                  '该打手仍有押金、未提现报酬、在途提现、待追回或未完订单，请先核对结清后再更换角色',
+                  '该打手仍有押金、冻结或未提现报酬、在途提现、待追回或未完订单，请先核对结清后再更换角色',
                   409
                 )
             }
@@ -4425,6 +4686,7 @@ export function createStudioService({
             if (!can(user, 'orders.create') && !can(user, 'users.manage'))
               fail('没有维护客户的权限', 403)
             const existing = body.id ? find(state, 'customers', body.id, '客户') : null
+            if (existing) requireLiveCustomer(existing)
             if (
               Object.hasOwn(body, 'balance') &&
               body.balance !== funds.balance('customer', existing?.id || '')
@@ -4539,6 +4801,12 @@ export function createStudioService({
               )
                 fail('开放延迟应为0至86400秒')
               row.delaySeconds = body.delaySeconds
+              const days = body.rewardFreezeDays === undefined
+                ? existing?.rewardFreezeDays ?? 0
+                : body.rewardFreezeDays
+              if (!Number.isInteger(days) || days < 0 || days > 365)
+                fail('报酬冻结天数应为0至365之间的整数')
+              row.rewardFreezeDays = days
             }
             audit(
               state,
@@ -4949,8 +5217,11 @@ export function createStudioService({
               body,
               () => {
                 const amount = cents(body.amount, '提现金额', { positive: true })
-                if (amount > wallet(state, user.id).available)
-                  fail('可提现余额不足，申请中的金额已占用', 409)
+                const totals = wallet(state, user.id)
+                if (amount > totals.available)
+                  fail(totals.frozen > 0
+                    ? '可提现余额不足，冻结中的金额暂不能提现'
+                    : '可提现余额不足，申请中的金额已占用', 409)
                 if (playerWalletSummary(state, user).weeklyUsed >= 7)
                   fail('本自然周已达到7次提现申请，请下周再申请', 409)
                 const method = choice(body.paymentMethod, ['wechat', 'alipay'], '收款方式')
@@ -5289,6 +5560,7 @@ export function createStudioService({
     orderDetail(userId, orderId) {
       const { state, user } = activeState(userId)
       const order = find(state, 'orders', orderId, '订单')
+      if (order.deletedAt) fail('订单不存在', 404)
       if (user.role === 'player' || !visibleOrder(state, user, order))
         fail('没有查看订单的权限', 403)
       const refunds = state.refunds.filter((row) => row.orderId === orderId)
@@ -5319,6 +5591,27 @@ export function createStudioService({
           .filter(Boolean)
       }
     },
+    rewardFreezePreview(userId, orderId) {
+      const { state, user } = activeState(userId)
+      requirePermission(user, 'finance.review')
+      const order = find(state, 'orders', orderId, '订单')
+      if (!visibleOrder(state, user, order)) fail('没有查看订单的权限', 403)
+      if (order.status !== 'review') fail('只有待验收订单可以预览报酬冻结', 409)
+      const rows = []
+      for (const [id, amount] of rewardAllocations(order)) {
+        if (!amount) continue
+        const recipient = find(state, 'users', id, '打手')
+        const prior = state.rewardCredits.find((credit) => credit.orderId === order.id && credit.userId === id)
+        rows.push({
+          userId: id,
+          name: recipient.name,
+          amount,
+          rewardFreezeDays: (prior ? prior.rewardFreezeDays : rewardFreezeLevel(state, recipient)?.rewardFreezeDays) ?? 0,
+          ...(prior?.rewardFreezeDays > 0 ? { frozenUntil: prior.frozenUntil } : {})
+        })
+      }
+      return { rows, serverTime: now() }
+    },
     playerOrdersPage(userId, input = {}) {
       const { state, user } = activeState(userId)
       requirePlayer(user)
@@ -5327,6 +5620,9 @@ export function createStudioService({
     playerChanges(userId, since) {
       const { state, user } = activeState(userId)
       requirePlayer(user)
+      const serverTime = now()
+      const frozenReward = state.rewardCredits.reduce((total, credit) =>
+        total + (credit.userId === user.id && creditIsFrozen(state, credit, serverTime) ? credit.amount : 0), 0)
       const version = `${state.dataVersion || 1}:${createHash('sha256')
         .update(
           JSON.stringify([
@@ -5337,6 +5633,7 @@ export function createStudioService({
             playerAccess(user),
             user.levelId,
             user.maxActiveOrders,
+            frozenReward,
             imageRetentionVersion()
           ])
         )
@@ -5345,7 +5642,7 @@ export function createStudioService({
       return {
         version,
         changed: String(since || '') !== version,
-        serverTime: now(),
+        serverTime,
         appearanceRevision: appearanceFor(state).revision,
         unreadCount: 0,
         activeOrders: activeCount(state, user.id),
@@ -5940,7 +6237,7 @@ export function createStudioService({
       const { state, user } = activeState(userId)
       if (!can(user, 'users.manage') && !can(user, 'finance.withdrawals'))
         fail('没有查看打手档案的权限', 403)
-      const row = state.users.find((entry) => entry.id === targetId && entry.role === 'player')
+      const row = state.users.find((entry) => entry.id === targetId && entry.role === 'player' && !entry.deletedAt)
       if (!row) fail('打手档案不存在', 404)
       return playerListRecord(state, row, can(user, 'finance.withdrawals'))
     },
@@ -5959,6 +6256,7 @@ export function createStudioService({
       const rows = state.users.filter(
         (row) =>
           row.role === 'player' &&
+          !row.deletedAt &&
           (!input.name || contains(row.name, input.name)) &&
           (!input.username || contains(row.username, input.username)) &&
           (!input.levelId || row.levelId === input.levelId) &&

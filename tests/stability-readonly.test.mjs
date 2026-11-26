@@ -131,8 +131,8 @@ test('打手分页用一次押金读取返回当前页的容量、报酬和押�
   const page = f.s.players('admin', { size: 2 })
   assert.equal(page.total, 3)
   assert.deepEqual(page.records.map((row) => [row.id, row.activeOrders, row.depositBalance, row.wallet]), [
-    ['player-a', 1, 1000, { userId: 'player-a', earned: 2500, occupied: 700, paid: 200, available: 1600 }],
-    ['player-b', 0, 0, { userId: 'player-b', earned: 0, occupied: 0, paid: 0, available: 0 }]
+    ['player-a', 1, 1000, { userId: 'player-a', earned: 2500, frozen: 0, nextUnfreezeAt: null, occupied: 700, paid: 200, available: 1600 }],
+    ['player-b', 0, 0, { userId: 'player-b', earned: 0, frozen: 0, nextUnfreezeAt: null, occupied: 0, paid: 0, available: 0 }]
   ])
   assert.equal(depositQueries, 1)
 })

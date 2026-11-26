@@ -29,6 +29,8 @@ const qaRoot = resolve('.qa/secondary-details-20261014/personnel')
 const privacyOnly = process.argv.includes('--privacy-only')
 const navigationOnly = process.argv.includes('--navigation-only')
 const customerOnly = process.argv.includes('--customer-only')
+const archiveOnly = process.argv.includes('--archive-only')
+const deletionOnly = process.argv.includes('--deletion-only') || archiveOnly
 const output = join(qaRoot, `run-${randomUUID()}`)
 const database = join(output, 'test.sqlite')
 assert.ok(output.startsWith(resolve('.qa') + sep))
@@ -368,6 +370,30 @@ try {
     }
   }
   const businessBefore = invariant()
+  const deletionFixtures = deletionOnly && !archiveOnly
+    ? {
+        employee: staff('deletion-employee', '删除验证员工', 'support'),
+        player: staff('deletion-player', '删除验证打手', 'player')
+      }
+    : null
+  const archiveCustomer = archiveOnly
+    ? mutate('/customers', { name: '归档验证客户', platformId: platform.id })
+    : null
+  const blankCustomer = archiveOnly
+    ? mutate('/customers', { name: '删除验证客户', platformId: platform.id })
+    : null
+  let archiveCompleted
+  if (archiveCustomer) {
+    const priorOrder = order({
+      customerId: archiveCustomer.id, receivedAmount: 0, paidAt: null, payOnArrival: true
+    })
+    mutate(`/orders/${priorOrder.id}/action`, { action: 'cancel', reason: '已取消的未付款历史' })
+    const confirmedOrder = order({})
+    archiveCompleted = mutate(`/orders/${confirmedOrder.id}/action`, {
+      action: 'correct-status', status: 'completed', leaderId: player.id,
+      reason: '后台核对完成，无需截图'
+    })
+  }
   await timeout(
     new Promise((done, reject) => {
       server.once('error', reject)
@@ -603,7 +629,112 @@ try {
     }
   }
 
-  if (!privacyOnly && !navigationOnly) {
+  if (deletionOnly) {
+    const submit = async (title, label, reason, path) => {
+      const dialog = page.getByRole('dialog', { name: title })
+      await dialog.getByLabel('操作原因').fill(reason)
+      const response = page.waitForResponse(
+        (entry) => new URL(entry.url()).pathname === path && entry.request().method() === 'POST'
+      )
+      await dialog.getByRole('button', { name: label, exact: true }).click()
+      const result = await response
+      assert.equal(result.status(), 200, await result.text())
+      const body = result.request().postDataJSON()
+      assert.equal(body.reason, reason)
+      assert.equal(body.expectedActorId, 'admin')
+      assert.ok(body.requestId)
+      await dialog.waitFor({ state: 'hidden' })
+      return body
+    }
+    if (deletionFixtures) {
+      await enter('/personnel/employees', '员工管理')
+      const employeeRow = rows(page).filter({ hasText: deletionFixtures.employee.name }).first()
+      await employeeRow.getByRole('button', { name: '删除员工', exact: true }).click({ timeout: 5000 })
+      const dialog = page.getByRole('dialog', { name: '删除员工' })
+      assert.ok(await dialog.getByRole('button', { name: '确认删除', exact: true }).isDisabled())
+      await dialog.getByRole('button', { name: '取消', exact: true }).click()
+      await dialog.waitFor({ state: 'hidden' })
+      assert.equal(report.browserPostAttempts.length, 0, 'canceling must not submit a deletion')
+      await employeeRow.getByRole('button', { name: '删除员工', exact: true }).click()
+      await submit(
+        '删除员工', '确认删除', '员工按流程离职',
+        `/api/studio/users/${deletionFixtures.employee.id}/delete-internal`
+      )
+      await employeeRow.waitFor({ state: 'hidden' })
+      pass('employee deletion requires an explicit reason and removes the account from the employee list')
+
+      await enter('/personnel/players', '打手管理')
+      const playerRow = rows(page).filter({ hasText: deletionFixtures.player.name }).first()
+      await playerRow.getByRole('button', { name: '删除打手', exact: true }).click({ timeout: 5000 })
+      await submit(
+        '删除打手', '确认删除', '打手按流程退出',
+        `/api/studio/users/${deletionFixtures.player.id}/delete-internal`
+      )
+      await playerRow.waitFor({ state: 'hidden' })
+      pass('player deletion refreshes the current paginated roster')
+    }
+
+    if (archiveCustomer) {
+      await enter('/personnel/customers', '老板管理')
+      const customerRow = rows(page).filter({ hasText: archiveCustomer.name }).first()
+      const customerPath = `/api/studio/customers/${archiveCustomer.id}/action`
+      await customerRow.getByRole('button', { name: '归档客户', exact: true }).click({ timeout: 5000 })
+      assert.equal((await submit('归档客户', '确认归档', '客户历史已结清', customerPath)).action, 'archive')
+      await customerRow.waitFor({ state: 'hidden' })
+      await page.getByRole('button', { name: '查看已归档客户', exact: true }).click()
+      await customerRow.getByRole('button', { name: '储值账户', exact: true }).click({ timeout: 5000 })
+      const archivedLedger = page.locator('[data-page-key="customer-balance"]:visible')
+      await archivedLedger.getByText('储值流水', { exact: true }).first().waitFor()
+      assert.equal(await archivedLedger.getByRole('button', { name: '确认登记' }).count(), 0)
+      await close(archivedLedger)
+      await customerRow.getByRole('button', { name: '恢复客户', exact: true }).click()
+      assert.equal((await submit('恢复客户', '确认恢复', '客户恢复来往', customerPath)).action, 'restore')
+      await customerRow.waitFor({ state: 'hidden' })
+      await page.getByRole('button', { name: '返回日常客户', exact: true }).click()
+      await customerRow.waitFor()
+      pass('customer archive retains read-only ledger access and restore returns it to the active view')
+
+      const emptyCustomerRow = rows(page).filter({ hasText: blankCustomer.name }).first()
+      await emptyCustomerRow.getByRole('button', { name: '删除客户', exact: true }).click()
+      assert.equal((await submit(
+        '删除客户', '确认删除', '删除误建空档案', `/api/studio/customers/${blankCustomer.id}/action`
+      )).action, 'delete')
+      await emptyCustomerRow.waitFor({ state: 'hidden' })
+      pass('empty customer deletion removes the archived-independent record from the active list')
+
+      await enter('/orders/list?status=completed', '订单管理')
+      const orderRow = rows(page).filter({ hasText: archiveCompleted.orderNo }).first()
+      const orderPath = `/api/studio/orders/${archiveCompleted.id}/action`
+      await orderRow.getByRole('button', { name: '归档订单', exact: true }).click()
+      const archive = await submit('归档订单', '确认归档', '已完成订单归档', orderPath)
+      assert.equal(archive.action, 'archive')
+      assert.ok(Number.isInteger(archive.expectedRevision))
+      await orderRow.waitFor({ state: 'hidden' })
+      await page.getByRole('button', { name: '查看已归档订单', exact: true }).click()
+      await orderRow.getByRole('button', { name: archiveCompleted.title, exact: true }).click()
+      const archivedOrder = page.locator('[data-page-key="order-detail"]:visible')
+      await archivedOrder.getByRole('button', { name: '取消订单／退款', exact: true }).waitFor()
+      assert.equal(await archivedOrder.getByRole('button', { name: '标记问题单' }).count(), 0)
+      await close(archivedOrder)
+      await orderRow.getByRole('button', { name: '恢复订单', exact: true }).click()
+      assert.equal((await submit('恢复订单', '确认恢复', '历史订单恢复', orderPath)).action, 'restore')
+      await orderRow.waitFor({ state: 'hidden' })
+      pass('order archive retains historical refund access and archive/restore submit the current revision')
+
+      await page.getByRole('button', { name: '返回日常订单', exact: true }).click()
+      const unpaidRow = rows(page).filter({ hasText: unpaid.orderNo }).first()
+      await unpaidRow.getByRole('button', { name: '删除订单', exact: true }).click()
+      const removed = await submit(
+        '删除订单', '确认删除', '删除未履约误建订单', `/api/studio/orders/${unpaid.id}/action`
+      )
+      assert.equal(removed.action, 'delete')
+      assert.ok(Number.isInteger(removed.expectedRevision))
+      await unpaidRow.waitFor({ state: 'hidden' })
+      pass('mistaken order deletion submits the current revision and removes it from daily results')
+    }
+  }
+
+  if (!deletionOnly && !privacyOnly && !navigationOnly) {
     // Full desktop coverage; narrow widths exercise the same actual modal controls.
     await enter('/personnel/customers', '老板管理')
     const customerRow = rows(page).filter({ hasText: customer.name }).first()
@@ -1479,7 +1610,7 @@ try {
     )
   }
 
-  if (!navigationOnly && !customerOnly) {
+  if (!deletionOnly && !navigationOnly && !customerOnly) {
     // Real server revocation, with cached authorization deliberately retained until
     // a protected response or the app's normal bootstrap refresh observes it.
     const privacyProblems = []

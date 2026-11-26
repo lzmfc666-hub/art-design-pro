@@ -891,17 +891,14 @@
   color: #477dc3;
 }
 .player-app .p-wallet-stats {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
   padding-bottom: 9px;
 }
-.player-app .p-wallet-stats > div {
-  flex: 1;
+.player-app .p-wallet-stats > div:nth-child(even) {
   border-left: 1px solid #cfddf2;
   padding-left: 16px;
-}
-.player-app .p-wallet-stats > div:first-child {
-  border: 0;
-  padding-left: 0;
 }
 .player-app .p-wallet-stats span {
   font-size: 10px;

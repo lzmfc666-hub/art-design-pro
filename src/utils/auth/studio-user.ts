@@ -5,6 +5,20 @@ export function isStudioSuperAdmin(user: Staff | null): boolean {
   return user?.role === 'super_admin'
 }
 
+export function canManageArchivedRecords(actor: Staff | null): boolean {
+  return !!actor && ['owner', 'admin', 'super_admin'].includes(actor.role)
+}
+
+export function canDeleteStudioAccount(
+  actor: Staff | null,
+  target: Pick<Staff, 'id' | 'role' | 'deletedAt'>
+): boolean {
+  if (!actor || actor.id === target.id || target.deletedAt || target.role === 'merchant') return false
+  if (actor.role === 'super_admin') return true
+  if (actor.role === 'owner') return !['owner', 'super_admin'].includes(target.role)
+  return actor.role === 'admin' && !['manager', 'admin', 'owner', 'super_admin'].includes(target.role)
+}
+
 export function isMerchantOwner(user: Staff | null): boolean {
   return (
     user?.role === 'merchant' &&

@@ -61,6 +61,9 @@ export interface Wallet {
   occupied: number
   paid: number
   available: number
+  frozen?: number
+  nextUnfreezeAt?: string | null
+  serverTime?: string
 }
 export interface FundTransaction {
   id: string

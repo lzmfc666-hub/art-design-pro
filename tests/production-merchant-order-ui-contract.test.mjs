@@ -86,10 +86,10 @@ test('merchant order views keep unsupported internal lifecycle and lottery contr
       const button = [...source.matchAll(/<ElButton\b[^>]*>/g)].map((m) => m[0]).find((text) => text.includes(`openAction('${action}')`))
       assert.ok(button, action)
       const expression = button.match(/v-if="([^"]+)"/)[1]
-      const visible = new Function('isMerchant', 'canEdit', 'order', `return ${expression}`)(merchant, true, {
-        status: 'active', problem: action === 'problem-close' ? { status: 'open' } : null
-      })
-      assert.equal(Boolean(visible), !merchant, action)
+      const visible = new Function('isMerchant', 'archived', 'canEdit', 'order', `return ${expression}`)
+      const order = { status: 'active', problem: action === 'problem-close' ? { status: 'open' } : null }
+      assert.equal(Boolean(visible(merchant, false, true, order)), !merchant, action)
+      if (action === 'problem-open') assert.equal(Boolean(visible(merchant, true, true, order)), false)
     }
   }
 })

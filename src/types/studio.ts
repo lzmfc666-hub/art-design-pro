@@ -40,6 +40,8 @@ export interface PlayerAccess {
 }
 export interface Customer {
   id: string
+  deletedAt?: string | null
+  archivedAt?: string | null
   createdAt?: string
   name: string
   contact: string
@@ -78,6 +80,7 @@ export interface Level {
   id: string
   name: string
   delaySeconds: number
+  rewardFreezeDays?: number
 }
 export interface OrderTemplate {
   id: string
@@ -211,6 +214,8 @@ export interface OrderProblem {
 }
 export interface Order {
   id: string
+  deletedAt?: string | null
+  archivedAt?: string | null
   merchantId?: string | null
   merchantCustomerAmount?: number
   settlementMode?: 'merchant-credit'
@@ -521,6 +526,9 @@ export interface Wallet {
   occupied: number
   paid: number
   available: number
+  frozen?: number
+  nextUnfreezeAt?: string | null
+  serverTime?: string
 }
 export interface PlayerAdjustment {
   id: string

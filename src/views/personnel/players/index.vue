@@ -122,12 +122,20 @@
               :disabled="pageBusy"
               @click="showDetail(row)"
               >{{ canFunds ? '账户与历史' : '订单历史' }}</ElButton
+            ><ElButton
+              v-if="canRemovePlayer(row)"
+              link
+              type="danger"
+              :disabled="pageBusy"
+              @click="removePlayer(row)"
+              >删除打手</ElButton
             ></template
           >
         </ArtTable>
       </ElCard>
     </template>
     <ElCard v-else shadow="never"><ElEmpty description="当前账号没有打手管理权限" /></ElCard>
+    <BusinessRecordActionDialog ref="recordAction" />
     <UserDialog
       v-model:visible="editorOpen"
       :row="editorRow"
@@ -229,6 +237,8 @@
   import BusinessStatCard from '@/components/business/BusinessStatCard.vue'
   import BusinessDetailHeader from '@/components/business/BusinessDetailHeader.vue'
   import BusinessDetailSummary from '@/components/business/BusinessDetailSummary.vue'
+  import BusinessRecordActionDialog from '@/components/business/BusinessRecordActionDialog.vue'
+  import { canDeleteStudioAccount } from '@/utils/auth/studio-user'
   import { money, useStudio } from '@/hooks/business/useStudio'
   import { useTableColumns } from '@/hooks/core/useTableColumns'
   import UserDialog from '@/views/system/user/modules/user-dialog.vue'
@@ -244,6 +254,25 @@
   const canFunds = computed(() => can('finance.withdrawals'))
   const canHistory = computed(() => can('orders.view') || canFunds.value)
   const canView = computed(() => canManage.value || canFunds.value)
+  const recordAction = ref<InstanceType<typeof BusinessRecordActionDialog>>()
+  const canRemovePlayer = (row: PlayerListRecord) =>
+    can('players.delete') && canDeleteStudioAccount(user.value, row)
+  function removePlayer(row: PlayerListRecord) {
+    if (pageBusy.value || !canRemovePlayer(row)) return
+    recordAction.value?.open({
+      action: 'delete',
+      title: '删除打手',
+      name: row.name,
+      context: row.username ? `登录账号 ${row.username}` : undefined,
+      description: '删除后账号不能登录，订单、资金和操作记录继续保留。该操作不可恢复。',
+      permission: 'players.delete',
+      path: `/users/${encodeURIComponent(row.id)}/delete-internal`,
+      complete: () => {
+        if (selected.value?.id === row.id) detailOpen.value = false
+        void reload()
+      }
+    })
+  }
   const isAdmin = computed(() => ['admin', 'super_admin'].includes(user.value?.role || ''))
   const loading = ref(false),
     error = ref(''),

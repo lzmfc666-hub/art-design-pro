@@ -4,7 +4,7 @@
       title="老板管理"
       description="维护下单客户档案、来源与平台编号，查看储值余额；充值、扣款和退回由财务登记。"
       icon="ri:contacts-book-line"
-      :badge="`${data?.customers.length || 0} 位客户`"
+      :badge="`${rows.length} 位客户`"
     />
     <BusinessDetailPanel
       page-key="customer-detail"
@@ -21,6 +21,7 @@
           :title="customerDetail.name"
           description="客户档案、来源及储值账户概览。"
           icon="ri:contacts-book-line"
+          :badge="customerDetail.archivedAt ? '已归档' : ''"
           :context="
             customerDetail.createdAt
               ? `建档于 ${formatTime(customerDetail.createdAt)}`
@@ -29,7 +30,7 @@
         >
           <template #actions>
             <ElButton
-              v-if="editable"
+              v-if="editable && !customerDetail.archivedAt"
               :disabled="editorBusy || balanceBusy"
               @click="editCustomerDetail"
               >编辑档案</ElButton
@@ -116,10 +117,12 @@
     <ElCard class="art-table-card">
       <ArtTableHeader v-model:columns="columnChecks" :loading="loading" @refresh="reload"
         ><template #left
-          ><ElButton v-if="editable" type="primary" :disabled="editorBusy" @click="edit()"
+          ><ElButton v-if="editable && !showArchived" type="primary" :disabled="editorBusy" @click="edit()"
             >新增客户</ElButton
+          ><ElButton v-if="canManageRecords" @click="toggleArchived"
+            >{{ showArchived ? '返回日常客户' : '查看已归档客户' }}</ElButton
           ><span class="ml-3 text-sm text-g-500"
-            >关联编号仅用于档案记录，不产生业务订单或收入。</span
+            >{{ showArchived ? '当前显示已归档客户' : '关联编号仅用于档案记录，不产生业务订单或收入。' }}</span
           ></template
         ></ArtTableHeader
       >
@@ -137,13 +140,13 @@
         }}</template>
         <template #balance="{ row }">{{ money(row.balance) }}</template>
         <template #operation="{ row }"
-          ><ElButton
+          ><ElSpace wrap :size="8"><ElButton
             link
             type="primary"
             :disabled="editorBusy || balanceBusy"
             @click="showCustomer(row)"
             >查看详情</ElButton
-          ><ElButton v-if="editable" link type="primary" :disabled="editorBusy" @click="edit(row)"
+          ><ElButton v-if="editable && !row.archivedAt" link type="primary" :disabled="editorBusy" @click="edit(row)"
             >编辑与关联编号</ElButton
           ><ElButton
             link
@@ -151,14 +154,34 @@
             :disabled="editorBusy || balanceBusy"
             @click="openBalance(row)"
             >储值账户</ElButton
-          ></template
+          ><ElButton
+            v-if="canChangeCustomer(row) && row.archivedAt"
+            link
+            type="primary"
+            @click="changeCustomer(row, 'restore')"
+            >恢复客户</ElButton
+          ><ElButton
+            v-if="canChangeCustomer(row) && !row.archivedAt"
+            link
+            type="warning"
+            @click="changeCustomer(row, 'archive')"
+            >归档客户</ElButton
+          ><ElButton
+            v-if="canChangeCustomer(row) && !row.archivedAt && !row.balance && !row.orderReferenceCount"
+            link
+            type="danger"
+            @click="changeCustomer(row, 'delete')"
+            >删除客户</ElButton
+          ></ElSpace></template
         >
       </ArtTable>
     </ElCard>
+    <BusinessRecordActionDialog ref="recordAction" />
     <CustomerBalance
       v-model="balanceOpen"
       :customer-id="balanceId"
       :customer-name="balanceName"
+      :archived="Boolean(balanceCustomer?.archivedAt)"
       @busy="balanceBusy = $event"
       @restore="restoreCustomerBalance"
     />
@@ -351,6 +374,8 @@
   import BusinessDetailHeader from '@/components/business/BusinessDetailHeader.vue'
   import BusinessDetailSummary from '@/components/business/BusinessDetailSummary.vue'
   import BusinessDetailSection from '@/components/business/BusinessDetailSection.vue'
+  import BusinessRecordActionDialog from '@/components/business/BusinessRecordActionDialog.vue'
+  import { canManageArchivedRecords } from '@/utils/auth/studio-user'
   import { useStudio, money, formatTime } from '@/hooks/business/useStudio'
   import CustomerBalance from './modules/customer-balance.vue'
   import { useBusinessTable } from '@/hooks/business/useBusinessTable'
@@ -369,6 +394,41 @@
   }
   const { data, user, loading, can, mutate, refresh, clearSession } = useStudio()
   const editable = computed(() => can('users.manage') || can('orders.create'))
+  const canManageRecords = computed(() => canManageArchivedRecords(user.value) && can('customers.delete'))
+  const showArchived = ref(false)
+  const recordAction = ref<InstanceType<typeof BusinessRecordActionDialog>>()
+  const canChangeCustomer = (row: Customer) =>
+    canManageRecords.value && !data.value?.merchants?.some((merchant) => merchant.customerId === row.id)
+  function toggleArchived() {
+    showArchived.value = !showArchived.value
+    resetPage()
+  }
+  watch(canManageRecords, (allowed) => {
+    if (!allowed && showArchived.value) toggleArchived()
+  })
+  function changeCustomer(row: Customer, action: 'delete' | 'archive' | 'restore') {
+    if (!canChangeCustomer(row) || editorBusy.value || balanceBusy.value) return
+    const labels = { delete: '删除客户', archive: '归档客户', restore: '恢复客户' }
+    const descriptions = {
+      delete: '仅可删除没有业务记录的空档案。该操作不可恢复。',
+      archive: '仅可归档已结清的独立客户。归档后从日常搜索和下单选项移除，保留历史记录。',
+      restore: '恢复后可在日常客户列表和下单时重新选择，历史记录继续保留。'
+    }
+    recordAction.value?.open({
+      action,
+      title: labels[action],
+      name: row.name,
+      context: row.contact || `档案编号 ${row.id}`,
+      description: descriptions[action],
+      permission: 'customers.delete',
+      path: `/customers/${encodeURIComponent(row.id)}/action`,
+      body: { action },
+      complete: () => {
+        if (detailId.value === row.id) detailOpen.value = false
+        void reload()
+      }
+    })
+  }
   const detailOpen = ref(false)
   const detailId = ref('')
   const customerDetail = computed(() =>
@@ -442,9 +502,8 @@
   }
   const balanceOpen = ref(false)
   const balanceId = ref('')
-  const balanceName = computed(
-    () => data.value?.customers.find((row) => row.id === balanceId.value)?.name || '老板'
-  )
+  const balanceCustomer = computed(() => data.value?.customers.find((row) => row.id === balanceId.value))
+  const balanceName = computed(() => balanceCustomer.value?.name || '老板')
   const balanceBusy = ref(false)
   function openBalance(row: Customer) {
     if (balanceBusy.value || editorBusy.value) return
@@ -481,6 +540,8 @@
   const rows = computed(() =>
     (data.value?.customers || []).filter(
       (row) =>
+        !row.deletedAt &&
+        Boolean(row.archivedAt) === showArchived.value &&
         matches(row.name, search.value.name) &&
         matches(row.contact, search.value.contact) &&
         matches(row.gameId, search.value.gameId) &&
@@ -565,7 +626,7 @@
   )
   let referenceVersion = 0
   function edit(row?: Customer) {
-    if (!editable.value || editorBusy.value) return
+    if (row?.archivedAt || !editable.value || editorBusy.value) return
     Object.assign(form, {
       id: row?.id || '',
       name: row?.name || '',

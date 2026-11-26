@@ -73,6 +73,6 @@ export function merchantOrderPayload(
     map: form.map || '不限',
     dispatchMode: form.dispatchMode || 'pool',
     assignedTo: form.assignedTo || null,
-    playerRemark: form.playerRemark || '报响箭电竞'
+    playerRemark: form.playerRemark || ''
   }
 }

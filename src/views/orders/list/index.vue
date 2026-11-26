@@ -3,12 +3,12 @@
     <BusinessPageHeader
       v-if="!merchantId"
       title="订单管理"
-      description="日常订单不含已取消订单；取消后的订单可从已取消历史中查看。"
+      :description="showArchived ? '当前显示已归档订单及原始业务状态。' : '已取消订单可从已取消历史中查看。'"
       icon="ri:file-list-3-line"
       :badge="`${pagination.total} 笔符合筛选订单`"
     />
     <ElAlert
-      v-if="noticesError && can('orders.edit')"
+      v-if="!showArchived && noticesError && can('orders.edit')"
       :title="noticesError"
       type="warning"
       :closable="false"
@@ -17,7 +17,7 @@
     >
       <ElButton link type="primary" @click="loadNotices">重新读取提醒</ElButton>
     </ElAlert>
-    <ElCard v-if="timeoutTotal && can('orders.edit')" class="mb-4" shadow="never">
+    <ElCard v-if="!showArchived && timeoutTotal && can('orders.edit')" class="mb-4" shadow="never">
       <template #header
         ><ElSpace
           ><strong>指定订单待客服处理</strong
@@ -56,7 +56,7 @@
       @reset="resetSearch"
     />
     <ElCard class="art-table-card" :class="{ 'mt-3': showSearchBar }">
-      <ElTabs v-model="activeStatus" @tab-change="applyStatus">
+      <ElTabs v-if="!showArchived" v-model="activeStatus" @tab-change="applyStatus">
         <ElTabPane v-for="item in statusTabs" :key="item.value" :name="item.value"
           ><template #label
             ><span
@@ -75,12 +75,14 @@
         <template #left
           ><ElSpace wrap
             ><ElButton
-              v-if="can('orders.create') && !merchantId"
+              v-if="!showArchived && can('orders.create') && !merchantId"
               type="primary"
               v-ripple
               @click="$router.push(isMerchant ? '/merchant/create' : '/orders/create')"
               >新增订单</ElButton
-            ><ElTag type="warning">待验收 {{ reviewCount }}</ElTag
+            ><ElButton v-if="canManageRecords" @click="toggleArchived"
+              >{{ showArchived ? '返回日常订单' : '查看已归档订单' }}</ElButton
+            ><ElTag v-if="!showArchived" type="warning">待验收 {{ reviewCount }}</ElTag
             ><ElTag type="info">共 {{ pagination.total }} 笔</ElTag></ElSpace
           ></template
         >
@@ -91,7 +93,7 @@
         :columns="columns"
         :pagination="pagination"
         height="500"
-        empty-text="没有符合筛选条件的订单，可调整条件或创建新订单"
+        :empty-text="showArchived ? '没有符合筛选条件的已归档订单' : '没有符合筛选条件的订单，可调整条件或创建新订单'"
         row-key="id"
         @pagination:size-change="handleSizeChange"
         @pagination:current-change="handleCurrentChange"
@@ -119,6 +121,7 @@
           ><ElTag :type="orderStatusType(row.displayStatus || row.status)">{{
             orderStatusLabel(row)
           }}</ElTag
+          ><p v-if="row.archivedAt" class="text-xs text-g-500">已归档</p
           ><p v-if="row.problem?.status === 'open'" class="text-xs text-danger">问题单待处理</p
           ><p v-if="row.capacityExempt && !row.stored && !row.fullRefund" class="text-xs text-g-500"
             >原负责人续做 · 不占名额</p
@@ -158,10 +161,30 @@
           }}<p class="text-xs text-g-500">{{ staffName(row.creatorId) }}</p></template
         >
         <template #operation="{ row }"
-          ><span @click.stop><ArtButtonTable type="view" @click="openOrder(row)" /></span
+          ><span @click.stop><ArtButtonTable type="view" @click="openOrder(row)" />
+            <ElButton
+              v-if="canManageRecords && row.archivedAt"
+              link
+              type="primary"
+              @click="changeOrder(row, 'restore')"
+              >恢复订单</ElButton
+            ><ElButton
+              v-if="canManageRecords && canArchiveOrder(row)"
+              link
+              type="warning"
+              @click="changeOrder(row, 'archive')"
+              >归档订单</ElButton
+            ><ElButton
+              v-if="canManageRecords && canDeleteOrder(row)"
+              link
+              type="danger"
+              @click="changeOrder(row, 'delete')"
+              >删除订单</ElButton>
+          </span
         ></template>
       </ArtTable>
     </ElCard>
+    <BusinessRecordActionDialog ref="recordAction" />
     <BusinessDetailPanel
       page-key="order-detail"
       :record-id="selectedId"
@@ -198,6 +221,8 @@
   import type { Order, OrderPage } from '@/types/studio'
   import OrderDetail from '../modules/async-order-detail'
   import BusinessPageHeader from '@/components/business/BusinessPageHeader.vue'
+  import BusinessRecordActionDialog from '@/components/business/BusinessRecordActionDialog.vue'
+  import { canManageArchivedRecords } from '@/utils/auth/studio-user'
   import { onBeforeRouteLeave, onBeforeRouteUpdate, useRouter } from 'vue-router'
   import type { LocationQuery, LocationQueryRaw } from 'vue-router'
   import { ElMessage } from 'element-plus'
@@ -207,6 +232,54 @@
   const props = defineProps<{ merchantId?: string }>()
   const { data, user, can, clearSession } = useStudio()
   const isMerchant = computed(() => user.value?.role === 'merchant')
+  const canManageRecords = computed(
+    () => !props.merchantId && can('orders.delete') && canManageArchivedRecords(user.value)
+  )
+  const showArchived = ref(false)
+  const recordAction = ref<InstanceType<typeof BusinessRecordActionDialog>>()
+  function toggleArchived() {
+    showArchived.value = !showArchived.value
+    search.value.status = ''
+    tableData.value = []
+    applySearch()
+  }
+  watch(canManageRecords, (allowed) => {
+    if (!allowed && showArchived.value) toggleArchived()
+  })
+  function canDeleteOrder(row: Order) {
+    return (
+      !row.archivedAt && ['pending', 'canceled'].includes(row.status) &&
+      !row.receivedAmount && !row.paidAt && !row.receivedAt && !row.receipt &&
+      !row.assignedTo && !row.leaderId && !row.teammateId && !row.assignmentId && !row.submissionId
+    )
+  }
+  function canArchiveOrder(row: Order) {
+    return (
+      !row.archivedAt && (['completed', 'canceled'].includes(row.status) || row.fullRefund) &&
+      !row.refundPending && !row.stored && row.problem?.status !== 'open' &&
+      !row.returnRequests?.some((request) => request.status === 'pending') &&
+      (!row.compensationPending || row.compensationSettled)
+    )
+  }
+  function changeOrder(row: Order, action: 'delete' | 'archive' | 'restore') {
+    if (!canManageRecords.value) return
+    const labels = { delete: '删除订单', archive: '归档订单', restore: '恢复订单' }
+    const descriptions = {
+      delete: '仅可删除误建且未实际履约、无资金记录的订单。该操作不可恢复。',
+      archive: '仅可归档已经结束且无待处理事项的订单。原状态、资金和操作记录继续保留。',
+      restore: '恢复后可在原状态对应的订单列表查看。原状态、资金和操作记录继续保留。'
+    }
+    recordAction.value?.open({
+      action,
+      title: labels[action],
+      name: `${row.orderNo} · ${row.title}`,
+      description: descriptions[action],
+      permission: 'orders.delete',
+      path: `/orders/${encodeURIComponent(row.id)}/action`,
+      body: { action, expectedRevision: row.revision },
+      complete: () => void loadOrders()
+    })
+  }
   const route = useRoute()
   const ordersPath = computed(() =>
     props.merchantId ? route.path : isMerchant.value ? '/merchant/orders' : '/orders/list'
@@ -261,6 +334,7 @@
       current: String(pagination.current),
       size: String(pagination.size)
     })
+    if (showArchived.value) query.set('archive', 'archived')
     for (const [key, value] of Object.entries(applied.value)) {
       if (key !== 'dates' && value) query.set(key, String(value))
     }
@@ -563,7 +637,7 @@
     { prop: 'receivedAmount', label: '收款状态', minWidth: 110, useSlot: true },
     { prop: 'leaderId', label: '负责人', minWidth: 160, useSlot: true },
     { prop: 'createdAt', label: '创建时间', minWidth: 180, useSlot: true },
-    { prop: 'operation', label: '操作', width: 80, fixed: 'right', useSlot: true }
+    { prop: 'operation', label: '操作', width: canManageRecords.value ? 185 : 80, fixed: 'right', useSlot: true }
   ])
   const applySearch = () => {
     applied.value = { ...search.value }

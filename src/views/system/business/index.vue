@@ -233,6 +233,9 @@
           <template #delaySeconds="{ row }">{{
             row.delaySeconds === 0 ? '立即开放' : `发布 ${row.delaySeconds} 秒后开放`
           }}</template>
+          <template #rewardFreezeDays="{ row }">{{
+            row.rewardFreezeDays ? `${row.rewardFreezeDays} 天` : '立即可用'
+          }}</template>
           <template #operation="{ row }"
             ><ElButton link type="primary" @click="detailTarget = { kind: 'level', id: row.id }"
               >查看详情</ElButton
@@ -336,6 +339,9 @@
             }}</ElDescriptionsItem
             ><ElDescriptionsItem label="直接指派"
               >沿用指定负责人的原处理流程。</ElDescriptionsItem
+            ><ElDescriptionsItem label="报酬冻结天数">{{
+              (detailLevel.rewardFreezeDays ?? 0) + ' 天'
+            }}</ElDescriptionsItem
             ></ElDescriptions
           ></BusinessDetailSection
         > </template
@@ -500,6 +506,17 @@
                 :precision="0"
                 controls-position="right"
             /></ElFormItem>
+            <ElFormItem label="报酬冻结天数" required>
+              <ElInputNumber
+                v-model="level.rewardFreezeDays"
+                aria-label="报酬冻结天数"
+                :min="0"
+                :max="365"
+                :precision="0"
+                controls-position="right"
+              />
+              <div class="text-sm text-g-500">每一天按 24 小时计算，0 天立即可用。只影响以后首次结算的报酬。</div>
+            </ElFormItem>
           </template>
         </ElForm>
       </BusinessDetailSection>
@@ -648,7 +665,8 @@
   ])
   const levelColumns = useTableColumns<Level>(() => [
     { prop: 'name', label: '等级名称', minWidth: 180 },
-    { prop: 'delaySeconds', label: '开放延迟', minWidth: 260, useSlot: true },
+    { prop: 'delaySeconds', label: '开放延迟', minWidth: 210, useSlot: true },
+    { prop: 'rewardFreezeDays', label: '报酬冻结', minWidth: 120, useSlot: true },
     { prop: 'operation', label: '操作', width: 190, fixed: 'right', useSlot: true }
   ])
   function resetSearch() {
@@ -773,9 +791,10 @@
     name: '',
     platformId: ''
   })
-  const level = reactive<{ id?: string; name: string; delaySeconds: number }>({
+  const level = reactive<{ id?: string; name: string; delaySeconds: number; rewardFreezeDays: number }>({
     name: '',
-    delaySeconds: 0
+    delaySeconds: 0,
+    rewardFreezeDays: 0
   })
   const editingSummary = computed(() =>
     open.value === 'template'
@@ -813,7 +832,8 @@
               {
                 label: '公共池开放延迟',
                 value: level.delaySeconds === 0 ? '立即开放' : level.delaySeconds + ' 秒'
-              }
+              },
+              { label: '报酬冻结', value: level.rewardFreezeDays + ' 天' }
             ]
   )
   const restoreError = ref('')
@@ -943,7 +963,9 @@
   }
   function editLevel(row?: Level) {
     if (!can('settings.manage') || saving.value) return
-    Object.assign(level, { id: undefined, name: '', delaySeconds: 0 }, row || {})
+    Object.assign(level, { id: undefined, name: '', delaySeconds: 0 }, row || {}, {
+      rewardFreezeDays: row?.rewardFreezeDays ?? 0
+    })
     open.value = 'level'
   }
   async function save() {
@@ -980,6 +1002,8 @@
     )
       return void ElMessage.warning('请选择转盘选项')
     if (open.value === 'shop' && !shop.platformId) return void ElMessage.warning('请选择来源平台')
+    if (open.value === 'level' && !Number.isInteger(level.rewardFreezeDays))
+      return void ElMessage.warning('请填写报酬冻结天数，0 天立即可用')
     saving.value = true
     try {
       await mutate(

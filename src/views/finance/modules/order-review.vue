@@ -8,7 +8,7 @@
     />
     <ElAlert
       class="mb-4"
-      title="验收通过后形成可提现报酬；曾接单后取消的订单，须由财务确认最终补偿报酬。"
+      title="验收通过后报酬入账，按打手等级冻结，到期后可提现。曾接单后取消的订单须由财务确认最终补偿报酬。"
       type="info"
       :closable="false"
       show-icon

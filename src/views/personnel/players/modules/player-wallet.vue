@@ -17,10 +17,19 @@
     />
     <div class="account-stats">
       <BusinessStatCard
-        label="可用报酬"
+        label="可提现报酬"
         :value="amount(player.wallet?.available)"
         icon="ri:wallet-3-line"
         description="扣款仅从这部分余额生效"
+      />
+      <BusinessStatCard
+        label="冻结中"
+        :value="amount(player.wallet?.frozen)"
+        icon="ri:lock-line"
+        tone="warning"
+        :description="player.wallet?.nextUnfreezeAt
+          ? '最近预计解冻 ' + formatTime(player.wallet.nextUnfreezeAt)
+          : '暂无待解冻报酬'"
       />
       <BusinessStatCard
         label="在途提现"
@@ -537,7 +546,7 @@
 <style scoped lang="scss">
   .account-stats {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 14px;
     margin-bottom: 18px;
   }

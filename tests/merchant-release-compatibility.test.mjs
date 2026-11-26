@@ -175,3 +175,25 @@ test('an actual recorded release includes merchant capabilities and passes read-
   assert.ok(recorded.runtimeCapabilities.includes(staff))
   assert.equal(inspect(f, path).compatible, true)
 })
+
+test('compatibility prevents downgrades that ignore frozen rewards or archived and deleted records', t => {
+  const freeze = 'reward-freeze-v1', lifecycle = 'audited-record-lifecycle-v1'
+  const legacy = RUNTIME_CAPABILITIES.filter(value => ![freeze, lifecycle].includes(value))
+  const cases = [
+    [{ levels: [{ id: 'PRIVATE-LEVEL', rewardFreezeDays: 3 }] }, freeze],
+    [{ rewardCredits: [{ orderId: 'PRIVATE-ORDER', frozenUntil: '2026-11-28T00:00:00.000Z' }] }, freeze],
+    [{ users: [{ role: 'player', deletedAt: '2026-11-27' }] }, lifecycle],
+    [{ customers: [{ archivedAt: '2026-11-27' }] }, lifecycle],
+    [{ customers: [{ deletedAt: '2026-11-27' }] }, lifecycle],
+    [{ orders: [order({ deletedAt: '2026-11-27' })] }, lifecycle],
+    [{ orders: [order({ status: 'completed', archivedAt: '2026-11-27' })] }, lifecycle]
+  ]
+  for (const [markers, capability] of cases) {
+    const f = fixture(t, { ...blank(), ...markers })
+    const previous = inspect(f, manifest(f.directory, legacy, 'before-business-rules.json'))
+    assert.equal(previous.compatible, false)
+    assert.deepEqual(previous.missingCapabilities, [capability])
+    assert.ok(RUNTIME_CAPABILITIES.includes(capability))
+    assert.equal(inspect(f, f.currentManifest).compatible, true)
+  }
+})

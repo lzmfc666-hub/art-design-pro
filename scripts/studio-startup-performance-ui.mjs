@@ -37,14 +37,14 @@ const recordedBootstraps = requests => requests.filter(request => request.path =
 async function login(page) {
   await page.locator('input[autocomplete="username"]').fill('admin')
   await page.locator('input[autocomplete="current-password"]').fill(password)
-  const slider = await page.locator('.drag_verify').boundingBox()
-  const handler = await page.locator('.dv_handler').boundingBox()
-  assert.ok(slider && handler, 'login slider is rendered')
-  const y = handler.y + handler.height / 2
-  await page.mouse.move(handler.x + handler.width / 2, y)
-  await page.mouse.down()
-  await page.mouse.move(slider.x + slider.width - 2, y, { steps: 12 })
-  await page.mouse.up()
+  const track = page.locator('.drag_verify')
+  const slider = await track.boundingBox()
+  assert.ok(slider, 'login slider is rendered')
+  await page.locator('.dv_handler').dragTo(track, {
+    sourcePosition: { x: 2, y: slider.height / 2 },
+    targetPosition: { x: slider.width - 2, y: slider.height / 2 }
+  })
+  await track.getByText('验证成功', { exact: true }).waitFor()
   await page.locator('form .el-button--primary').click()
 }
 

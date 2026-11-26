@@ -40,8 +40,10 @@ test('merchant create payload contains only task intent and current template ver
   assert.deepEqual(body, {
     templateId: 'template-a', expectedTemplateRevision: 4, roomCode: '1234',
     gameId: '', map: '不限', dispatchMode: 'pool', assignedTo: null,
-    playerRemark: '报响箭电竞'
+    playerRemark: ''
   })
+  assert.equal(entry.merchantOrderPayload({ templateId: 'template-a', playerRemark: '按店铺备注' },
+    { id: 'template-a', revision: 4 }).playerRemark, '按店铺备注')
   assert.throws(() => entry.merchantOrderPayload({ templateId: 'template-a' }, { id: 'template-a' }), /刷新/)
 })
 

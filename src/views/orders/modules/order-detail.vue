@@ -417,6 +417,7 @@
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
   )
   const canEdit = computed(() => can('orders.edit'))
+  const archived = computed(() => Boolean(order.value?.archivedAt))
   const executionAllowed = computed(
     () =>
       !!order.value && !order.value.fullRefund && !order.value.refundPending && !order.value.stored
@@ -430,7 +431,7 @@
   )
   const canResume = computed(
     () =>
-      !isMerchant.value && canEdit.value && order.value?.stored && !order.value.fullRefund && !order.value.refundPending
+      !archived.value && !isMerchant.value && canEdit.value && order.value?.stored && !order.value.fullRefund && !order.value.refundPending
   )
   const problems = computed(() =>
     (isMerchant.value ? [] : [order.value?.problem, ...(order.value?.problemHistory || [])]).filter(
@@ -460,6 +461,45 @@
     obsolete: '已失效'
   }
   const canReview = computed(() => can('finance.review'))
+  type RewardFreezeRow = {
+    userId: string
+    name: string
+    amount: number
+    rewardFreezeDays: number
+    frozenUntil?: string | null
+  }
+  const freezePreview = ref<RewardFreezeRow[] | null>(null)
+  const freezePreviewError = ref('')
+  const freezePreviewRetry = ref(0)
+  const showsFreezePreview = computed(
+    () => canReview.value && order.value?.status === 'review' &&
+      order.value?.id === props.orderId && executionAllowed.value
+  )
+  watch(
+    [showsFreezePreview, () => order.value?.id, () => order.value?.revision, () => user.value?.id, freezePreviewRetry],
+    async ([show, id], _, onCleanup) => {
+      freezePreview.value = null
+      freezePreviewError.value = ''
+      if (!show || !id) return
+      const request = new AbortController()
+      onCleanup(() => request.abort())
+      try {
+        const result = await studioRequest<{ rows: RewardFreezeRow[] }>(
+          `/orders/${encodeURIComponent(id)}/reward-freeze-preview`,
+          undefined,
+          'GET',
+          request.signal
+        )
+        if (!request.signal.aborted) freezePreview.value = result.rows
+      } catch (error) {
+        if (!request.signal.aborted) freezePreviewError.value = errorText(error)
+      }
+    }
+  )
+  function freezeDescription(row: RewardFreezeRow) {
+    if (row.frozenUntil) return `${row.rewardFreezeDays} 天 · 原解冻时间 ${formatTime(row.frozenUntil)}`
+    return row.rewardFreezeDays ? `预计冻结 ${row.rewardFreezeDays} 天` : '立即可提现'
+  }
   const canCorrectStatus = computed(
     () =>
       can('orders.edit') &&
@@ -589,6 +629,9 @@
 
   function openAction(action: NonNullable<typeof dialog.value>) {
     if (!order.value || saving.value) return
+    if (archived.value && ['resume', 'problem-open', 'dispatch'].includes(action)) {
+      return void ElMessage.warning('请先恢复订单后再继续履约')
+    }
     if (actionIntent.uncertain) {
       ElMessage.warning('上一次提交结果尚未确认，请按原内容重试，或刷新订单后重新核对')
       return
@@ -839,6 +882,8 @@
     }
     if (action === 'correct-status') {
       if (!canCorrectStatus.value) return void ElMessage.warning('当前账号没有状态更正权限')
+      if (archived.value && ['pending', 'active', 'review'].includes(fields.status))
+        return void ElMessage.warning('请先恢复订单后再转回履约状态')
       if (fields.status === order.value.status)
         return void ElMessage.warning('请先选择需要更正的新状态')
       if (['active', 'review', 'completed'].includes(fields.status) && !fields.leaderId)
@@ -1001,14 +1046,14 @@
   }
 
   async function passReview() {
-    if (!order.value || saving.value || !executionAllowed.value) return
+    if (!order.value || saving.value || !executionAllowed.value || !freezePreview.value) return
     const captured = expectedState(order.value)
     const path = `/orders/${encodeURIComponent(order.value.id)}/action`
     saving.value = true
     try {
       await ElMessageBox.confirm(
         businessConfirmMessage(
-          '请核对完成材料或后台登记原因，以及负责人 / 队友信息。验收通过后，本单报酬将计入对应打手的可提现金额。',
+          '请核对完成材料、参与打手和预计冻结金额。验收通过后报酬入账，冻结部分到期后可提现。',
           [
             { label: '订单', value: `${order.value.orderNo} · ${order.value.title}` },
             { label: '当前版本', value: captured.expectedRevision },
@@ -1018,9 +1063,13 @@
               label: '队友',
               value: order.value.teammateId ? staffName(order.value.teammateId) : '无，独自完成'
             },
-            { label: '实际报酬', value: money(effectiveOrderReward(order.value)) }
+            { label: '实际报酬', value: money(effectiveOrderReward(order.value)) },
+            ...freezePreview.value.map((row) => ({
+              label: row.name,
+              value: `${money(row.amount)} · ${freezeDescription(row)}`
+            }))
           ],
-          '以上为发起确认时的订单信息；状态或材料变化后须刷新并重新核对。'
+          '首次结算以服务端入账时的等级规则为准。订单状态或材料变化后请刷新并重新核对。'
         ),
         '确认财务验收通过',
         { confirmButtonText: '核对无误，通过验收', cancelButtonText: '继续核对', type: 'warning' }
@@ -1209,6 +1258,23 @@
         show-icon
         class="mb-4"
       />
+      <BusinessDetailSection
+        v-if="showsFreezePreview"
+        title="预计报酬冻结"
+        class="mb-4"
+      >
+        <template v-if="freezePreview">
+          <div v-for="row in freezePreview" :key="row.userId" class="py-1">
+            {{ row.name }} · {{ money(row.amount) }} · {{ freezeDescription(row) }}
+          </div>
+          <div v-if="!freezePreview.length" class="text-sm text-g-500">本单暂无可结算报酬</div>
+        </template>
+        <div v-else-if="freezePreviewError" role="status">
+          {{ freezePreviewError }}
+          <ElButton link type="primary" @click="freezePreviewRetry++">重新读取</ElButton>
+        </div>
+        <div v-else role="status" class="text-sm text-g-500">正在读取预计报酬</div>
+      </BusinessDetailSection>
       <ElAlert
         v-if="order.capacityExempt && !order.stored && !order.fullRefund"
         title="原负责人恢复续做，本次接单不占接单名额；重新分配后按普通订单计算。"
@@ -1275,6 +1341,13 @@
         show-icon
         class="mb-4"
       />
+      <ElAlert
+        v-if="archived"
+        title="订单已归档。可查询和处理原业务，继续履约须先恢复订单。"
+        type="info"
+        :closable="false"
+        class="mb-4"
+      />
       <ElSpace wrap class="mb-5">
         <ElButton
           v-if="canEdit && pendingReturn && executionAllowed"
@@ -1317,7 +1390,7 @@
           >确认收款</ElButton
         >
         <ElButton
-          v-if="canEdit && order.status === 'pending' && executionAllowed"
+          v-if="!archived && canEdit && order.status === 'pending' && executionAllowed"
           :disabled="saving"
           @click="openAction('dispatch')"
           >调整派单</ElButton
@@ -1332,6 +1405,7 @@
           v-if="canReview && order.status === 'review' && executionAllowed"
           type="success"
           :loading="saving"
+          :disabled="!freezePreview"
           @click="passReview"
           >验收通过</ElButton
         >
@@ -1353,7 +1427,7 @@
           >恢复存单</ElButton
         >
         <ElButton
-          v-if="!isMerchant && canEdit && order.status !== 'canceled' && order.problem?.status !== 'open'"
+          v-if="!archived && !isMerchant && canEdit && order.status !== 'canceled' && order.problem?.status !== 'open'"
           type="warning"
           :disabled="saving || uploading"
           @click="openAction('problem-open')"
@@ -2256,6 +2330,7 @@
                     v-for="(label, status) in statusLabels"
                     :key="status"
                     :value="status"
+                    :disabled="archived && ['pending', 'active', 'review'].includes(status)"
                     :label="label" /></ElSelect
               ></ElFormItem>
               <ElFormItem

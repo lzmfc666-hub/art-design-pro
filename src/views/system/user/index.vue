@@ -58,6 +58,12 @@
             type="primary"
             @click="edit(row)"
             >编辑档案</ElButton
+          ><ElButton
+            v-if="canRemove(row)"
+            link
+            type="danger"
+            @click="removeStaff(row)"
+            >删除员工</ElButton
           ></template
         >
       </ArtTable>
@@ -69,6 +75,7 @@
       account-kind="staff"
       @restore="restoreStaffEditor"
     />
+    <BusinessRecordActionDialog ref="recordAction" />
     <BusinessDetailPanel
       page-key="employee-detail"
       :record-id="detailId"
@@ -188,6 +195,8 @@
   import BusinessDetailHeader from '@/components/business/BusinessDetailHeader.vue'
   import BusinessDetailSummary from '@/components/business/BusinessDetailSummary.vue'
   import BusinessDetailSection from '@/components/business/BusinessDetailSection.vue'
+  import BusinessRecordActionDialog from '@/components/business/BusinessRecordActionDialog.vue'
+  import { canDeleteStudioAccount } from '@/utils/auth/studio-user'
   import { permissionLabels } from './modules/permissions'
 
   defineOptions({ name: 'User' })
@@ -226,8 +235,26 @@
     { immediate: true }
   )
   const staffRows = computed(() =>
-    (data.value?.users || []).filter((row) => !['player', 'merchant'].includes(row.role))
+    (data.value?.users || []).filter((row) => !row.deletedAt && !['player', 'merchant'].includes(row.role))
   )
+  const recordAction = ref<InstanceType<typeof BusinessRecordActionDialog>>()
+  const canRemove = (row: Staff) => can('users.delete') && canDeleteStudioAccount(user.value, row)
+  function removeStaff(row: Staff) {
+    if (!canRemove(row)) return
+    recordAction.value?.open({
+      action: 'delete',
+      title: '删除员工',
+      name: row.name,
+      context: `登录账号 ${row.username}`,
+      description: '删除后账号不能登录，已发生的业务和操作记录继续保留。该操作不可恢复。',
+      permission: 'users.delete',
+      path: `/users/${encodeURIComponent(row.id)}/delete-internal`,
+      complete: () => {
+        if (detailId.value === row.id) detailVisible.value = false
+        void refreshData()
+      }
+    })
+  }
   const detailVisible = ref(false)
   const detailId = ref('')
   const staffDetail = computed(() => staffRows.value.find((row) => row.id === detailId.value))
@@ -313,7 +340,7 @@
     { prop: 'role', label: '角色', width: 130, useSlot: true },
     { prop: 'status', label: '状态', width: 100, useSlot: true },
     { prop: 'permissionOverrides', label: '个人权限', width: 120, useSlot: true },
-    { prop: 'operation', label: '操作', width: 205, fixed: 'right', useSlot: true }
+    { prop: 'operation', label: '操作', width: can('users.delete') ? 230 : 205, fixed: 'right', useSlot: true }
   ])
   const dialogVisible = ref(false)
   const currentRow = ref<Staff>()

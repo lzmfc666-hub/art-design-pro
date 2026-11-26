@@ -17,7 +17,9 @@ export const RUNTIME_CAPABILITIES = Object.freeze([
   'refund-destination-v1',
   'lottery-onetime-v1',
   'merchant-credit-v1',
-  'merchant-staff-v1'
+  'merchant-staff-v1',
+  'reward-freeze-v1',
+  'audited-record-lifecycle-v1'
 ])
 const hash = (value) => createHash('sha256').update(value).digest('hex')
 export function buildFingerprint(directory) {

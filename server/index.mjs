@@ -522,6 +522,9 @@ export function createStudioServer(options = {}) {
           }
           if (path === '/orders')
             return json(res, 200, service.ordersPage(user.id, Object.fromEntries(url.searchParams)))
+          const freezePreviewMatch = path.match(/^\/orders\/([^/]+)\/reward-freeze-preview$/)
+          if (freezePreviewMatch)
+            return json(res, 200, service.rewardFreezePreview(user.id, freezePreviewMatch[1]))
           const adminOrderMatch = path.match(/^\/orders\/([^/]+)$/)
           if (adminOrderMatch)
             return json(res, 200, service.orderDetail(user.id, adminOrderMatch[1]))

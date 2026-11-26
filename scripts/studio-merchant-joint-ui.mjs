@@ -66,8 +66,14 @@ try {
     page.on('response', response => { if (response.url().includes('/api/studio/') && response.status() >= 500) result.serverErrors.push({ name, path: new URL(response.url()).pathname, status: response.status() }) })
     page.on('request', request => {
       if (request.method() === 'POST' && request.url().includes('/api/studio/') && !request.url().endsWith('/login')) {
-        const body = request.postDataJSON()
-        result.requests.push({ name, path: new URL(request.url()).pathname, actor: request.headers()['x-studio-actor'], requestId: body.requestId })
+        const headers = request.headers()
+        const body = headers['content-type']?.startsWith('application/json') ? request.postDataJSON() : null
+        result.requests.push({
+          name,
+          path: new URL(request.url()).pathname,
+          actor: headers['x-studio-actor'],
+          requestId: body?.requestId
+        })
       }
     })
   }
@@ -121,7 +127,7 @@ try {
   await merchantPage.getByRole('option').filter({ hasText: templates[0].name }).click()
   await field(merchantPage, create, '房间码').locator('input').fill('PRIVATE-MERCHANT-ROOM')
   await field(merchantPage, create, '客户游戏 ID').locator('input').fill('PRIVATE-MERCHANT-GAME')
-  assert.equal(await field(merchantPage, create, '打手可见备注').locator('textarea').inputValue(), '报响箭电竞')
+  assert.equal(await field(merchantPage, create, '打手可见备注').locator('textarea').inputValue(), '')
   assert.equal(await create.locator('.el-form-item').filter({ hasText: '客户档案' }).count(), 0)
   assert.doesNotMatch(await create.innerText(), /整单报酬|打手到手|确认收款并发布订单/)
   waiting = reply(merchantPage, 'orders')
@@ -135,7 +141,9 @@ try {
   assert.equal(current(order.id).paidAt, null)
   assert.equal(current(order.id).amount, 8000)
   assert.equal(current(order.id).reward, 6000)
-  pass('商家页面选择总后台模板直接发单，默认备注与来源正确，真实到账保持0且报酬不返回')
+  assert.equal(created.request().postDataJSON().playerRemark, '')
+  assert.equal(current(order.id).playerRemark, '')
+  pass('商家页面选择总后台模板直接发单，打手备注保持空白，真实到账保持0且报酬不返回')
   const merchantDetail = () => merchantPage.locator('.business-detail-page-panel[data-page-key="order-detail"]:visible').last()
   const merchantAction = () => merchantPage.locator('.business-detail-page-panel[data-page-key="order-action"]:visible').last()
   await merchantDetail().getByText(current(order.id).orderNo, { exact: true }).first().waitFor()

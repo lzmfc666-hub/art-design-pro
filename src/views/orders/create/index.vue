@@ -25,6 +25,9 @@
   import { merchantOrderPayload } from '@/utils/auth/admin-entry'
 
   const { data, user, can, mutate, refresh, clearSession } = useStudio()
+  const activeCustomers = computed(() =>
+    (data.value?.customers || []).filter((row) => !row.archivedAt && !row.deletedAt)
+  )
   const isMerchant = computed(() => user.value?.role === 'merchant')
   const ordersPath = computed(() => isMerchant.value ? '/merchant/orders' : '/orders/list')
   const isMobile = useMediaQuery('(max-width: 640px)')
@@ -67,7 +70,7 @@
     amount: null as number | null,
     reward: null as number | null,
     remark: '',
-    playerRemark: user.value?.role === 'merchant' ? '报响箭电竞' : '',
+    playerRemark: '',
     dispatchMode: 'pool' as 'pool' | 'direct',
     assignedTo: '',
     payOnArrival: false,
@@ -214,7 +217,7 @@
         form.roomCode ||
         form.gameId ||
         form.remark ||
-        (form.playerRemark && (!isMerchant.value || form.playerRemark !== '报响箭电竞')) ||
+        form.playerRemark ||
         form.receipt ||
         customerDraft.name ||
         customerDraft.contact
@@ -690,7 +693,7 @@
                     ><div class="flex w-full gap-2"
                       ><ElSelect v-model="form.customerId" filterable placeholder="选择客户"
                         ><ElOption
-                          v-for="item in data?.customers"
+                          v-for="item in activeCustomers"
                           :key="item.id"
                           :value="item.id"
                           :label="

@@ -51,15 +51,16 @@
       />
       <template v-if="canManage && !fundsDenied">
         <BusinessDetailSection
+          v-if="!archived || (balance ?? 0) > 0"
           title="登记储值操作"
-          description="填写实际发生的充值、非订单扣款或储值退回，并保留原因及凭证。"
+          :description="archived ? '处理历史业务形成的储值余额，并保留原因及凭证。' : '填写实际发生的充值、非订单扣款或储值退回，并保留原因及凭证。'"
         >
           <ElForm :model="draft" :disabled="busy" label-position="top" @submit.prevent="save">
             <ElRow :gutter="16">
               <ElCol :xs="24" :sm="12"
                 ><ElFormItem label="操作类型" required
                   ><ElRadioGroup v-model="draft.kind">
-                    <ElRadioButton value="recharge">充值</ElRadioButton
+                    <ElRadioButton v-if="!archived" value="recharge">充值</ElRadioButton
                     ><ElRadioButton value="deduction">非订单扣款</ElRadioButton
                     ><ElRadioButton value="return">退回储值</ElRadioButton>
                   </ElRadioGroup></ElFormItem
@@ -273,7 +274,7 @@
   import BusinessDetailHeader from '@/components/business/BusinessDetailHeader.vue'
   import BusinessDetailSummary from '@/components/business/BusinessDetailSummary.vue'
   import BusinessDetailSection from '@/components/business/BusinessDetailSection.vue'
-  const props = defineProps<{ customerId: string; customerName: string }>()
+  const props = defineProps<{ customerId: string; customerName: string; archived?: boolean }>()
   const visible = defineModel<boolean>({ default: false })
   const emit = defineEmits<{
     busy: [value: boolean]
@@ -452,7 +453,8 @@
       loading.value ||
       !canManage.value ||
       fundsDenied.value ||
-      balance.value === null
+      balance.value === null ||
+      (props.archived && draft.kind === 'recharge')
     )
       return
     if (!Number.isSafeInteger(cents.value) || cents.value <= 0 || !draft.reason.trim())
@@ -500,12 +502,12 @@
     ledgerLoading.value = false
     transactions.value = []
   }
-  watch([visible, () => props.customerId], ([open]) => {
+  watch([visible, () => props.customerId, () => props.archived], ([open]) => {
     invalidate()
     balance.value = null
     if (open) {
       attempted = false
-      Object.assign(draft, { kind: 'recharge', amount: null, reason: '', receipt: null })
+      Object.assign(draft, { kind: props.archived ? 'return' : 'recharge', amount: null, reason: '', receipt: null })
       requestId = createStudioRequestId()
       pagination.current = 1
       void loadAccount()
